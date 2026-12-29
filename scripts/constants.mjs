@@ -1,15 +1,11 @@
-/**
- * Cartas-editor: constants and small helpers. Labels are Portuguese (no lang files).
- */
 export const MODULE_ID = "cartas-editor";
 export const MODULE_TITLE = "Cartas-editor";
 export const PATH = `modules/${MODULE_ID}`;
 
-/** The three kinds of card the GM makes. `folder` names the upload sub-folder and the actor folder. */
 export const CATEGORIES = {
-  jogador: { label: "Jogador", plural: "Jogadores", folder: "jogadores", icon: "fa-solid fa-user-shield", disposition: 1 },
-  npc: { label: "NPC", plural: "NPCs", folder: "npcs", icon: "fa-solid fa-user", disposition: 0 },
-  criatura: { label: "Criatura", plural: "Criaturas", folder: "criaturas", icon: "fa-solid fa-dragon", disposition: -1 }
+  jogador: { label: "Jogador", plural: "Jogadores", folder: "jogadores", icon: "ce-ic ce-ic-user-shield", disposition: 1 },
+  npc: { label: "NPC", plural: "NPCs", folder: "npcs", icon: "ce-ic ce-ic-user", disposition: 0 },
+  criatura: { label: "Criatura", plural: "Criaturas", folder: "criaturas", icon: "ce-ic ce-ic-paw", disposition: -1 }
 };
 
 export const escapeHTML = value => String(value ?? "").replace(/[&<>"']/g, c => (
@@ -40,7 +36,6 @@ export const color = (value, fallback = null) => {
   return fallback;
 };
 
-/** Random id that is safe as a key and a DOM attribute. */
 export function uid(prefix = "c") {
   const r = globalThis.foundry?.utils?.randomID?.(10) ?? Math.random().toString(36).slice(2, 12);
   return `${prefix}${r}`;
@@ -56,7 +51,6 @@ export function rgbToHex(r, g, b) {
     | clamp(Math.round(b), 0, 255)).toString(16).slice(1)}`;
 }
 
-/** Mix a hex colour with black (t < 0) or white (t > 0). */
 export function shade(hex, t) {
   const [r, g, b] = hexToRgb(hex);
   const target = t < 0 ? 0 : 255;
@@ -64,14 +58,12 @@ export function shade(hex, t) {
   return rgbToHex(r + (target - r) * k, g + (target - g) * k, b + (target - b) * k);
 }
 
-/** Mix two hex colours (t = 0 -> a, t = 1 -> b). */
 export function mix(a, b, t) {
   const A = hexToRgb(a);
   const B = hexToRgb(b);
   return rgbToHex(A[0] + (B[0] - A[0]) * t, A[1] + (B[1] - A[1]) * t, A[2] + (B[2] - A[2]) * t);
 }
 
-/** A file-name friendly version of a text: "Lorde Sombrio!" -> "lorde-sombrio". */
 export function slug(text, fallback = "carta") {
   const s = String(text ?? "")
     .normalize("NFD").replace(/[̀-ͯ]/g, "")
@@ -80,7 +72,23 @@ export function slug(text, fallback = "carta") {
   return s || fallback;
 }
 
-/** Deterministic random numbers (mulberry32), so a seed always draws the same stars and cracks. */
+export const fold = text => String(text ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+
+export const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+export const stamped = (base, ext) => `${base}--${Date.now().toString(36)}.${ext}`;
+
+export function nameFromPath(src) {
+  let base = String(src ?? "").split("/").pop();
+  try {
+    base = decodeURIComponent(base);
+  } catch ( err ) {
+    console.debug(`${MODULE_ID} | ${base}`, err);
+  }
+  base = base.replace(/\.[^.]+$/, "").replace(/--[a-z0-9]{8,9}$/, "").replace(/[-_]+/g, " ").trim();
+  return base ? base.charAt(0).toUpperCase() + base.slice(1) : "";
+}
+
 export function rng(seed) {
   let a = (Number(seed) || 1) >>> 0;
   return () => {
@@ -92,7 +100,6 @@ export function rng(seed) {
   };
 }
 
-/** Short stable hash of any JSON-able value (cache keys). */
 export function hash(value) {
   const s = JSON.stringify(value);
   let h = 2166136261;
@@ -105,5 +112,4 @@ export function hash(value) {
 
 export const deepClone = value => (globalThis.foundry?.utils?.deepClone ? foundry.utils.deepClone(value) : structuredClone(value));
 
-/** True when the current user is a GM. Everything in this module is GM only. */
 export const isGM = () => Boolean(globalThis.game?.user?.isGM);

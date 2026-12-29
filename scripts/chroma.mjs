@@ -1,22 +1,8 @@
-/**
- * Cartas-editor: the flat "key colour" of a card template (pink, blue...) marks where the picture goes.
- *
- * extractKey() splits a template image into
- *   frame  the template with the key colour removed (edge pixels un-mixed so no pink fringe is left)
- *   mask   white where the picture shows (the key area, its soft edge and 2 px under the frame)
- *   box    the bounding box of the key area (the "window"), used to fit the picture
- */
 import { hexToRgb, rgbToHex } from "./constants.mjs";
 
-const REF_RADIUS = 3; /* where to look for the clean frame colour of an edge pixel */
-const REF_MIN_KD = 2; /* pixels at least this far from the key area count as clean (thin outlines are 2 px) */
+const REF_RADIUS = 3;
+const REF_MIN_KD = 2;
 
-/**
- * @param {ImageData} img   the template pixels
- * @param {string} key      key colour (#rrggbb)
- * @param {object} opts     tol: distance under which a pixel is pure key; soft: distance above which an
- *                          isolated pixel is surely frame
- */
 export function extractKey(img, key, { tol = 60, soft = 150 } = {}) {
   const { width: w, height: h, data } = img;
   const n = w * h;
@@ -46,7 +32,6 @@ export function extractKey(img, key, { tol = 60, soft = 150 } = {}) {
     }
   }
 
-  /* Chebyshev distance (capped) from every pixel to the key area: two passes of a 3x3 chamfer. */
   const CAP = 6;
   const kd = new Uint8Array(n).fill(CAP);
   for ( let i = 0; i < n; i++ ) if ( isKey[i] ) kd[i] = 0;
@@ -101,7 +86,6 @@ export function extractKey(img, key, { tol = 60, soft = 150 } = {}) {
     const k = kd[i];
     if ( k > 2 || data[o + 3] < 16 ) continue;
 
-    /* Edge pixel: P = a*F + (1-a)*K. Find the clean neighbour colour F that explains P best. */
     const P = [data[o], data[o + 1], data[o + 2]];
     const px = P[0] - kr, py = P[1] - kg, pz = P[2] - kb;
     const x = i % w, y = (i / w) | 0;
@@ -147,11 +131,9 @@ export function extractKey(img, key, { tol = 60, soft = 150 } = {}) {
     fd[o + 1] = rgb[1];
     fd[o + 2] = rgb[2];
     fd[o + 3] = Math.round(data[o + 3] * a);
-    /* The picture runs under every edge pixel (the frame covers it by its own alpha). */
     setMask(i, Math.round(255 * Math.min(1, data[o + 3] / 255 + 0.001)));
   }
 
-  /* 2 px more of picture under the opaque frame, so no hairline gap can appear at the border. */
   for ( let i = 0; i < n; i++ ) {
     if ( isKey[i] || kd[i] > 4 ) continue;
     const o = i * 4;
@@ -171,10 +153,6 @@ function unmix(P, a, kr, kg, kb) {
   ];
 }
 
-/**
- * Guess the key colour of a template: the most common strongly saturated colour,
- * preferring the one in the middle of the image (where the picture usually goes).
- */
 export function detectKey(img) {
   const { width: w, height: h, data } = img;
   const bins = new Map();
@@ -191,7 +169,6 @@ export function detectKey(img) {
     }
   }
   if ( !bins.size ) return null;
-  /* Merge exact colours into coarse groups, then return the most common exact colour of the best group. */
   const groups = new Map();
   for ( const [c, count] of bins ) {
     const g = ((c >> 19) & 31) << 10 | ((c >> 11) & 31) << 5 | ((c >> 3) & 31);
@@ -216,7 +193,6 @@ export function detectKey(img) {
   return rgbToHex((c >> 16) & 255, (c >> 8) & 255, c & 255);
 }
 
-/** Colour of one pixel as #rrggbb (eyedropper). */
 export function pixelColor(img, x, y) {
   const o = (Math.round(y) * img.width + Math.round(x)) * 4;
   return rgbToHex(img.data[o], img.data[o + 1], img.data[o + 2]);

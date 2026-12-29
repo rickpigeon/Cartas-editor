@@ -1,10 +1,3 @@
-/**
- * Cartas-editor: storage. World settings (only the GM writes them):
- *   biblioteca  { list: [card] }      every saved card, re-editable (the picture is kept by path)
- *   modelos     { list: [template] }  templates the GM imported (flat-colour PNG) or saved from a style
- *   pasta       where the card images are uploaded (empty = worlds/<world>/cartas-editor)
- *   formato     webp | png
- */
 import {
   CATEGORIES, MODULE_ID, bool, clamp, color, deepClone, num, pick, str, uid
 } from "./constants.mjs";
@@ -19,7 +12,7 @@ export function registerSettings() {
   });
   game.settings.register(MODULE_ID, "pasta", {
     name: "Pasta das cartas",
-    hint: "Onde as imagens das cartas são salvas, dentro da pasta de dados do Foundry. Vazio = worlds/<este mundo>/cartas-editor. Cada categoria ganha uma subpasta (jogadores, npcs, criaturas).",
+    hint: "Onde as imagens das cartas são salvas, dentro da pasta de dados do Foundry. Em branco, usa worlds/<este mundo>/cartas-editor. Cada categoria ganha uma subpasta (jogadores, npcs, criaturas).",
     scope: "world", config: true, type: String, default: ""
   });
   game.settings.register(MODULE_ID, "formato", {
@@ -37,10 +30,6 @@ export function setting(key, fallback = null) {
     return fallback;
   }
 }
-
-/* ---------------------------------------------------------------------------------------------- */
-/* Cards                                                                                            */
-/* ---------------------------------------------------------------------------------------------- */
 
 export const WINDOW_BG = { nenhum: "Transparente", cor: "Cor", gradiente: "Degradê" };
 export const LABEL_BANDS = { nenhuma: "Sem faixa", fita: "Fita", placa: "Placa" };
@@ -124,6 +113,11 @@ export function findCard(id) {
   return getCards().find(c => c.id === id) ?? null;
 }
 
+export function isStored(id) {
+  const list = setting("biblioteca", null)?.list;
+  return Array.isArray(list) && list.some(c => c?.id === id);
+}
+
 let writing = Promise.resolve();
 function queue(fn) {
   writing = writing.then(fn, fn);
@@ -148,10 +142,6 @@ export function deleteCard(id) {
     await game.settings.set(MODULE_ID, "biblioteca", { list });
   });
 }
-
-/* ---------------------------------------------------------------------------------------------- */
-/* Imported templates                                                                               */
-/* ---------------------------------------------------------------------------------------------- */
 
 export function normalizeTemplate(raw) {
   const o = raw && typeof raw === "object" ? raw : {};
@@ -199,10 +189,6 @@ export function deleteCustomTemplate(id) {
   });
 }
 
-/* ---------------------------------------------------------------------------------------------- */
-/* Draft (per browser): the card being edited survives closing the window                         */
-/* ---------------------------------------------------------------------------------------------- */
-
 const draftKey = () => `${MODULE_ID}.rascunho.${game.user?.id ?? "gm"}`;
 
 export function loadDraft() {
@@ -218,11 +204,6 @@ export function loadDraft() {
 export function saveDraft(card, savedHash) {
   try {
     localStorage.setItem(draftKey(), JSON.stringify({ card, savedHash }));
-  } catch ( err ) { /* storage full or blocked: the draft is a convenience */ }
+  } catch ( err ) { }
 }
 
-export function clearDraft() {
-  try {
-    localStorage.removeItem(draftKey());
-  } catch ( err ) { /* ignore */ }
-}

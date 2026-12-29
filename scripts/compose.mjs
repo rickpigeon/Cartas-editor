@@ -1,14 +1,9 @@
-/**
- * Cartas-editor: drawing a card = window background + picture (moved, zoomed, turned) + inner shadow,
- * cut by the template mask, then the frame on top and the optional name label.
- */
 import { hash, shade } from "./constants.mjs";
 import { innerShadow, makeCanvas, prepare } from "./templates.mjs";
 import { windowOf } from "./svg-frames.mjs";
 
 const NEUTRAL_IMAGE = { x: 0, y: 0, scale: 1, rot: 0, flip: false, brightness: 1, contrast: 1, saturation: 1 };
 
-/** Where the picture goes, in template units. scale 1 = the picture just covers the window. */
 export function placement(prep, img, im = NEUTRAL_IMAGE) {
   const b = prep.box;
   const iw = img.naturalWidth || img.width || 1;
@@ -26,7 +21,6 @@ export function placement(prep, img, im = NEUTRAL_IMAGE) {
   };
 }
 
-/** The picture scale (relative to "cover") at which the whole picture fits inside the window. */
 export function containScale(prep, img) {
   const b = prep.box;
   const iw = img.naturalWidth || img.width || 1;
@@ -64,10 +58,6 @@ export function tintFilter(t) {
   return parts.length ? parts.join(" ") : "none";
 }
 
-/* ---------------------------------------------------------------------------------------------- */
-/* Placeholder picture (thumbnails and empty cards): a soft bust silhouette                        */
-/* ---------------------------------------------------------------------------------------------- */
-
 let placeholder = null;
 export function placeholderImage() {
   if ( placeholder ) return placeholder;
@@ -92,10 +82,6 @@ export function placeholderImage() {
   return c;
 }
 
-/* ---------------------------------------------------------------------------------------------- */
-/* Name label                                                                                       */
-/* ---------------------------------------------------------------------------------------------- */
-
 export function labelText(card) {
   const L = card.label;
   let text = String(L.text || card.name || "").trim();
@@ -107,7 +93,6 @@ export function labelFont(L, px) {
   return `${L.bold ? "700" : "400"} ${Math.max(1, px).toFixed(2)}px "${L.font}", "Signika", "Palatino Linotype", serif`;
 }
 
-/** Draw the label; returns its box in template units (for dragging) or null. */
 function drawLabel(ctx, prep, card, s) {
   const L = card.label;
   if ( !L?.on ) return null;
@@ -133,7 +118,6 @@ function drawLabel(ctx, prep, card, s) {
   const ew = Math.max(1, fontPx * 0.08);
   if ( L.band === "fita" ) {
     const tail = bandH * 0.9, drop = bandH * 0.28, notch = bandH * 0.32;
-    /* back tails */
     ctx.fillStyle = shade(fill, -0.35);
     ctx.strokeStyle = shade(edge, -0.55);
     ctx.lineWidth = ew;
@@ -149,7 +133,6 @@ function drawLabel(ctx, prep, card, s) {
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
-      /* fold */
       ctx.fillStyle = shade(fill, -0.55);
       ctx.beginPath();
       const xf = dir < 0 ? x0 : x0 + bw;
@@ -220,10 +203,6 @@ function roundRectPath(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
-/* ---------------------------------------------------------------------------------------------- */
-/* The card                                                                                         */
-/* ---------------------------------------------------------------------------------------------- */
-
 const scratch = { canvas: null };
 function layerCanvas(w, h) {
   if ( !scratch.canvas ) scratch.canvas = makeCanvas(w, h);
@@ -235,13 +214,6 @@ function layerCanvas(w, h) {
   return c;
 }
 
-/**
- * Draw a card into `canvas` (created when missing), at the prep's scale.
- * @param {object} prep     from templates.prepare()
- * @param {object} card     normalized card
- * @param {object} opts     image: loaded picture or null; placeholder: draw the silhouette when no picture
- * @returns {{canvas: HTMLCanvasElement, labelBox: object|null}}
- */
 export function composeCard(prep, card, { image = null, placeholder: usePlaceholder = true, canvas = null } = {}) {
   const W = prep.frame.width, H = prep.frame.height;
   const s = prep.scale;
@@ -302,7 +274,6 @@ export function composeCard(prep, card, { image = null, placeholder: usePlacehol
   return { canvas: out, labelBox };
 }
 
-/** canvas -> Blob. Falls back to PNG when the browser cannot write WebP. */
 export function canvasToBlob(canvas, format = "webp") {
   const type = format === "png" ? "image/png" : "image/webp";
   return new Promise((resolve, reject) => {
@@ -321,14 +292,9 @@ export function canvasToBlob(canvas, format = "webp") {
   });
 }
 
-/* ---------------------------------------------------------------------------------------------- */
-/* Template thumbnails                                                                              */
-/* ---------------------------------------------------------------------------------------------- */
-
 const thumbs = new Map();
 let thumbChain = Promise.resolve();
 
-/** Small preview of a template with the placeholder silhouette (data URL, cached). */
 export function templateThumb(def, width = 140) {
   const id = `${def.id}|${hash(def.kind === "vetor" ? def.style : [def.src, def.key, def.tol])}|${width}`;
   if ( thumbs.has(id) ) return thumbs.get(id);

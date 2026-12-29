@@ -1,19 +1,11 @@
-/**
- * Cartas-editor: the editor window (GM only).
- *
- * Left: template gallery and saved cards. Centre: the card, where the picture is dragged, zoomed (wheel)
- * and turned (Shift+wheel) inside the frame. Right: picture, frame, background, name and file options.
- * ApplicationV2 without Handlebars: the shell is built once and updated by hand, so the canvas and the
- * pointer state survive every change.
- */
 import {
-  CATEGORIES, MODULE_ID, MODULE_TITLE, clamp, deepClone, escapeHTML, hash, isGM, slug, uid
+  CATEGORIES, MODULE_ID, MODULE_TITLE, clamp, deepClone, escapeHTML, fold, hash, isGM, nameFromPath, plural, slug, stamped, uid
 } from "./constants.mjs";
 import { BACKGROUNDS, CARD_TYPES, METALS, ORNAMENTS, SHAPES, normalizeStyle, paletteOf, windowOf } from "./svg-frames.mjs";
-import { GM_TEMPLATES, allTemplates, findTemplate, keyTemplate, loadImage, makeCanvas, prepare, styleFor } from "./templates.mjs";
+import { GM_TEMPLATES, allTemplates, ensureTemplate, findTemplate, loadImage, makeCanvas, prepare, styleFor } from "./templates.mjs";
 import { canvasToBlob, composeCard, containScale, drawPicture, labelFont, placement, templateThumb } from "./compose.mjs";
 import {
-  LABEL_BANDS, WINDOW_BG, defaultCard, deleteCard, deleteCustomTemplate, findCard, getCards, loadDraft,
+  LABEL_BANDS, WINDOW_BG, defaultCard, deleteCard, deleteCustomTemplate, findCard, getCards, isStored, loadDraft,
   normalizeCard, saveCustomTemplate, saveDraft, setting, upsertCard
 } from "./store.mjs";
 import { browse, downloadBlob, extensionOf, rootFolder, uploadBlob, uploadOriginal } from "./files.mjs";
@@ -29,10 +21,6 @@ const APP_ID = `${MODULE_ID}-editor`;
 const DEFAULT_TOKEN = "icons/svg/mystery-man.svg";
 const HISTORY_MAX = 80;
 const FONTS_FALLBACK = ["Modesto Condensed", "Signika", "Amiri", "Bruno Ace", "Palatino Linotype", "Georgia", "Times New Roman", "Arial"];
-
-/* ---------------------------------------------------------------------------------------------- */
-/* Helpers                                                                                          */
-/* ---------------------------------------------------------------------------------------------- */
 
 function getPath(obj, path) {
   return path.split(".").reduce((o, k) => (o == null ? undefined : o[k]), obj);
@@ -51,7 +39,7 @@ function dragData(event) {
   try {
     const TE = foundry.applications?.ux?.TextEditor?.implementation;
     if ( TE?.getDragEventData ) return TE.getDragEventData(event);
-  } catch ( err ) { /* fall back */ }
+  } catch ( err ) { }
   try {
     return JSON.parse(event.dataTransfer?.getData("text/plain") || "null");
   } catch ( err ) {
@@ -65,21 +53,16 @@ function fontChoices() {
   return [...new Set([...list, ...FONTS_FALLBACK.filter(f => !defs.length || defs.includes(f))])];
 }
 
-/** Hash of what the GM would lose: everything but the bookkeeping fields. */
 function contentHash(card) {
   const { file, updated, actorUuid, ...rest } = card;
   return hash(rest);
 }
 
-/* ---------------------------------------------------------------------------------------------- */
-/* The window                                                                                       */
-/* ---------------------------------------------------------------------------------------------- */
-
 export class CardEditorApp extends ApplicationV2 {
   static DEFAULT_OPTIONS = {
     id: APP_ID,
     classes: ["cartas-editor", "ce-app"],
-    window: { title: MODULE_TITLE, icon: "fa-solid fa-id-badge", resizable: true },
+    window: { title: MODULE_TITLE, icon: "ce-ic ce-ic-id-badge", resizable: true },
     position: { width: 1260, height: 830 }
   };
 
@@ -87,10 +70,6 @@ export class CardEditorApp extends ApplicationV2 {
     return foundry.applications.instances.get(APP_ID) ?? null;
   }
 
-  /**
-   * Open (or bring up) the editor.
-   * @param {object} [what]  cardId: a saved card; actor: start a card for this actor; image: picture path
-   */
   static open(what = {}) {
     if ( !isGM() ) {
       ui.notifications.warn(`${MODULE_TITLE}: só o mestre usa o editor de cartas.`);
@@ -126,10 +105,7 @@ export class CardEditorApp extends ApplicationV2 {
     super(options);
     const draft = loadDraft();
     this.card = draft?.card ?? defaultCard(GM_TEMPLATES[0].id, GM_TEMPLATES[0].category);
-    if ( !findTemplate(this.card.template) ) {
-      this.card.template = GM_TEMPLATES[0].id;
-      this.card.style = null;
-    }
+    ensureTemplate(this.card);
     this.savedHash = draft ? draft.savedHash : contentHash(this.card);
     this.categoryTouched = Boolean(draft);
     this.tab = "modelos";
@@ -147,10 +123,6 @@ export class CardEditorApp extends ApplicationV2 {
     this.busy = false;
     this.work = makeCanvas(2, 2);
   }
-
-  /* ---------------------------------------------------------------------------------------------- */
-  /* Rendering (built once)                                                                           */
-  /* ---------------------------------------------------------------------------------------------- */
 
   async _renderHTML() {
     this.shell ??= this.buildShell();
@@ -183,80 +155,85 @@ export class CardEditorApp extends ApplicationV2 {
 
   async _onClose(options) {
     await super._onClose?.(options);
+    this.closed = true;
     this.resizeObserver?.disconnect();
+    clearTimeout(this.draftTimer);
+    clearTimeout(this.groupTimer);
+    cancelAnimationFrame(this.frame);
+    this.closeModal(null);
     saveDraft(this.card, this.savedHash);
   }
 
   buildShell() {
     const root = document.createElement("div");
     root.className = "ce-root";
-    const chips = [["todos", "Todos", "fa-solid fa-layer-group"], ...Object.entries(CATEGORIES).map(([k, c]) => [k, c.plural, c.icon])]
+    const chips = [["todos", "Todos", "ce-ic ce-ic-layers"], ...Object.entries(CATEGORIES).map(([k, c]) => [k, c.plural, c.icon])]
       .map(([k, label, icon]) => `<button type="button" class="ce-chip" data-filter="${k}"><i class="${icon}"></i> ${label}</button>`).join("");
     root.innerHTML = `
       <aside class="ce-left">
-        <nav class="ce-tabs">
-          <button type="button" data-tab="modelos" class="active"><i class="fa-solid fa-table-cells-large"></i> Modelos</button>
-          <button type="button" data-tab="biblioteca"><i class="fa-solid fa-book-bookmark"></i> Cartas salvas</button>
+        <nav class="ce-tabs" aria-label="Galeria">
+          <button type="button" data-tab="modelos" class="active" aria-pressed="true"><i class="ce-ic ce-ic-layout-grid"></i> Modelos</button>
+          <button type="button" data-tab="biblioteca" aria-pressed="false"><i class="ce-ic ce-ic-folder-bookmark"></i> Cartas salvas</button>
         </nav>
         <section class="ce-pane" data-pane="modelos">
           <div class="ce-chips">${chips}</div>
           <div class="ce-templates"></div>
-          <button type="button" class="ce-wide" data-act="importTemplate"><i class="fa-solid fa-file-import"></i> Importar modelo (cor chapada)…</button>
+          <button type="button" class="ce-wide" data-act="importTemplate"><i class="ce-ic ce-ic-file-input"></i> Importar modelo</button>
         </section>
         <section class="ce-pane" data-pane="biblioteca" hidden>
           <div class="ce-libbar">
-            <input type="search" class="ce-search" placeholder="Buscar carta…" data-keyboard-focus="true">
-            <button type="button" data-act="newCard" title="Nova carta"><i class="fa-solid fa-plus"></i></button>
+            <input type="search" class="ce-search" placeholder="Buscar carta" aria-label="Buscar carta" data-keyboard-focus="true">
+            <button type="button" data-act="newCard" title="Nova carta"><i class="ce-ic ce-ic-plus"></i></button>
           </div>
           <div class="ce-library"></div>
         </section>
       </aside>
       <main class="ce-main">
-        <div class="ce-stage" tabindex="0" data-keyboard-focus="true">
+        <div class="ce-stage" tabindex="0" role="group" aria-label="Prévia da carta" data-keyboard-focus="true">
           <canvas class="ce-canvas"></canvas>
           <div class="ce-empty">
-            <i class="fa-solid fa-image"></i>
-            <p>Arraste uma imagem para cá<br><small>(arquivo do computador, ator, item ou imagem do Foundry) ou</small></p>
+            <i class="ce-ic ce-ic-image"></i>
+            <p>Arraste uma imagem para cá<br><small>Serve um arquivo do computador, um ator, um item ou uma imagem do Foundry.</small></p>
             <div class="ce-empty-btns">
-              <button type="button" data-act="pickImage"><i class="fa-solid fa-folder-open"></i> Escolher no servidor</button>
-              <button type="button" data-act="uploadImage"><i class="fa-solid fa-upload"></i> Enviar do computador</button>
+              <button type="button" data-act="pickImage"><i class="ce-ic ce-ic-folder-open"></i> Escolher no servidor</button>
+              <button type="button" data-act="uploadImage"><i class="ce-ic ce-ic-upload"></i> Enviar do computador</button>
             </div>
           </div>
-          <div class="ce-dropzone"><span><i class="fa-solid fa-file-arrow-down"></i> Solte para usar esta imagem</span></div>
-          <div class="ce-busy" hidden><i class="fa-solid fa-spinner fa-spin"></i> <span></span></div>
+          <div class="ce-dropzone"><span><i class="ce-ic ce-ic-file-down"></i> Solte para usar esta imagem</span></div>
+          <div class="ce-busy" role="status" hidden><i class="ce-ic ce-ic-loader-circle ce-ic-spin"></i> <span></span></div>
         </div>
         <div class="ce-toolbar">
           <div class="ce-group">
-            <button type="button" data-act="pickImage" title="Escolher uma imagem do servidor"><i class="fa-solid fa-folder-open"></i></button>
-            <button type="button" data-act="uploadImage" title="Enviar uma imagem do computador"><i class="fa-solid fa-upload"></i></button>
-            <button type="button" data-act="removeImage" title="Tirar a imagem"><i class="fa-solid fa-eraser"></i></button>
+            <button type="button" data-act="pickImage" title="Escolher uma imagem do servidor"><i class="ce-ic ce-ic-folder-open"></i></button>
+            <button type="button" data-act="uploadImage" title="Enviar uma imagem do computador"><i class="ce-ic ce-ic-upload"></i></button>
+            <button type="button" data-act="removeImage" title="Tirar a imagem"><i class="ce-ic ce-ic-eraser"></i></button>
           </div>
           <div class="ce-group">
-            <button type="button" data-act="zoomOut" title="Diminuir (−)"><i class="fa-solid fa-magnifying-glass-minus"></i></button>
-            <button type="button" data-act="zoomIn" title="Aumentar (+)"><i class="fa-solid fa-magnifying-glass-plus"></i></button>
-            <button type="button" data-act="rotateLeft" title="Girar 15° para a esquerda"><i class="fa-solid fa-rotate-left"></i></button>
-            <button type="button" data-act="rotateRight" title="Girar 15° para a direita"><i class="fa-solid fa-rotate-right"></i></button>
-            <button type="button" data-act="flip" title="Espelhar"><i class="fa-solid fa-left-right"></i></button>
+            <button type="button" data-act="zoomOut" title="Diminuir (tecla -)"><i class="ce-ic ce-ic-zoom-out"></i></button>
+            <button type="button" data-act="zoomIn" title="Aumentar (tecla +)"><i class="ce-ic ce-ic-zoom-in"></i></button>
+            <button type="button" data-act="rotateLeft" title="Girar 15° para a esquerda"><i class="ce-ic ce-ic-rotate-ccw"></i></button>
+            <button type="button" data-act="rotateRight" title="Girar 15° para a direita"><i class="ce-ic ce-ic-rotate-cw"></i></button>
+            <button type="button" data-act="flip" title="Espelhar"><i class="ce-ic ce-ic-arrow-left-right"></i></button>
           </div>
           <div class="ce-group">
-            <button type="button" data-act="fitCover" title="Preencher a janela (duplo clique na carta)"><i class="fa-solid fa-expand"></i> Preencher</button>
-            <button type="button" data-act="fitContain" title="Mostrar a imagem inteira"><i class="fa-solid fa-compress"></i> Inteira</button>
-            <button type="button" data-act="center" title="Centralizar"><i class="fa-solid fa-crosshairs"></i></button>
-            <button type="button" data-act="toggleGhost" class="ce-toggle" title="Mostrar o que fica fora da moldura"><i class="fa-solid fa-ghost"></i></button>
+            <button type="button" data-act="fitCover" title="Preencher a janela (duplo clique na carta)"><i class="ce-ic ce-ic-expand"></i> Preencher</button>
+            <button type="button" data-act="fitContain" title="Mostrar a imagem inteira"><i class="ce-ic ce-ic-shrink"></i> Inteira</button>
+            <button type="button" data-act="center" title="Centralizar"><i class="ce-ic ce-ic-crosshair"></i></button>
+            <button type="button" data-act="toggleGhost" class="ce-toggle" aria-pressed="false" title="Mostrar o que fica fora da moldura"><i class="ce-ic ce-ic-ghost"></i></button>
           </div>
           <div class="ce-group">
-            <button type="button" data-act="undo" title="Desfazer (Ctrl+Z)"><i class="fa-solid fa-arrow-rotate-left"></i></button>
-            <button type="button" data-act="redo" title="Refazer (Ctrl+Y)"><i class="fa-solid fa-arrow-rotate-right"></i></button>
+            <button type="button" data-act="undo" title="Desfazer (Ctrl+Z)"><i class="ce-ic ce-ic-undo-2"></i></button>
+            <button type="button" data-act="redo" title="Refazer (Ctrl+Y)"><i class="ce-ic ce-ic-redo-2"></i></button>
           </div>
         </div>
-        <div class="ce-status"><span class="ce-state"></span><span class="ce-hint">Arraste para mover · roda: zoom · Shift+roda: girar · setas: ajuste fino · duplo clique: preencher</span></div>
+        <div class="ce-status"><span class="ce-state"></span><span class="ce-hint">Arraste para mover, use a roda para o zoom e Shift + roda para girar.</span></div>
       </main>
       <aside class="ce-right">
         <div class="ce-props"></div>
         <footer class="ce-actions">
-          <button type="button" class="ce-primary" data-act="save"><i class="fa-solid fa-floppy-disk"></i> Salvar carta</button>
-          <button type="button" data-act="saveUse"><i class="fa-solid fa-user-plus"></i> Salvar e usar…</button>
-          <button type="button" data-act="download" title="Baixar a imagem no computador"><i class="fa-solid fa-download"></i></button>
+          <button type="button" class="ce-primary" data-act="save"><i class="ce-ic ce-ic-save"></i> Salvar carta</button>
+          <button type="button" data-act="saveUse"><i class="ce-ic ce-ic-user-plus"></i> Salvar e usar</button>
+          <button type="button" data-act="download" title="Baixar a imagem no computador"><i class="ce-ic ce-ic-download"></i></button>
         </footer>
       </aside>
       <input type="file" class="ce-file" accept="image/*" hidden>
@@ -277,10 +254,6 @@ export class CardEditorApp extends ApplicationV2 {
     };
     return root;
   }
-
-  /* ---------------------------------------------------------------------------------------------- */
-  /* Events                                                                                           */
-  /* ---------------------------------------------------------------------------------------------- */
 
   bindEvents() {
     const { root, stage, props, file, search } = this.el;
@@ -338,7 +311,7 @@ export class CardEditorApp extends ApplicationV2 {
   onClick(ev) {
     const t = ev.target.closest("[data-act],[data-tab],[data-filter],[data-tpl],[data-card]");
     if ( !t || !this.el.root.contains(t) ) return;
-    if ( t.closest(".ce-modal") && !t.dataset.act?.startsWith("modal") ) return; /* modal buttons handled there */
+    if ( t.closest(".ce-modal") && !t.dataset.act?.startsWith("modal") ) return;
     if ( t.dataset.tab ) return this.setTab(t.dataset.tab);
     if ( t.dataset.filter ) {
       this.filter = t.dataset.filter;
@@ -381,6 +354,7 @@ export class CardEditorApp extends ApplicationV2 {
       toggleGhost: (ev, t) => {
         this.ghost = !this.ghost;
         t.classList.toggle("active", this.ghost);
+        t.setAttribute("aria-pressed", String(this.ghost));
         this.requestDraw();
       },
       undo: () => this.undo(),
@@ -398,6 +372,8 @@ export class CardEditorApp extends ApplicationV2 {
         if ( !(await this.confirm("Apagar modelo", `Apagar o modelo "${def.name}" da galeria? As cartas já salvas continuam com a imagem pronta.`)) ) return;
         await deleteCustomTemplate(def.id);
         this.renderTemplates();
+        if ( ensureTemplate(this.card) ) this.afterChange({ props: true, templates: true });
+        this.renderLibrary();
       },
       openCard: async (ev, t) => {
         const id = t.dataset.id ?? t.closest("[data-card]")?.dataset.card;
@@ -465,12 +441,14 @@ export class CardEditorApp extends ApplicationV2 {
 
   setTab(tab) {
     this.tab = tab;
-    for ( const b of this.el.root.querySelectorAll(".ce-tabs [data-tab]") ) b.classList.toggle("active", b.dataset.tab === tab);
+    for ( const b of this.el.root.querySelectorAll(".ce-tabs [data-tab]") ) {
+      b.classList.toggle("active", b.dataset.tab === tab);
+      b.setAttribute("aria-pressed", String(b.dataset.tab === tab));
+    }
     for ( const p of this.el.root.querySelectorAll(".ce-pane") ) p.hidden = p.dataset.pane !== tab;
     if ( tab === "biblioteca" ) this.renderLibrary();
   }
 
-  /** Open request from outside (API, context menu, macro). */
   async handleOpen(what) {
     if ( what.cardId ) {
       const card = findCard(what.cardId);
@@ -504,10 +482,6 @@ export class CardEditorApp extends ApplicationV2 {
     if ( what.image ) this.setPicture(what.image);
   }
 
-  /* ---------------------------------------------------------------------------------------------- */
-  /* State                                                                                            */
-  /* ---------------------------------------------------------------------------------------------- */
-
   def() {
     return findTemplate(this.card.template);
   }
@@ -522,28 +496,29 @@ export class CardEditorApp extends ApplicationV2 {
     this.future = [];
   }
 
-  undo() {
-    if ( !this.history.length ) return;
-    this.future.push(JSON.stringify(this.card));
-    this.card = normalizeCard(JSON.parse(this.history.pop()));
+  travel(from, to) {
+    if ( !from.length || this.drag ) return;
+    const { file, updated } = this.card;
+    to.push(JSON.stringify(this.card));
+    this.card = normalizeCard({ ...JSON.parse(from.pop()), file, updated });
+    ensureTemplate(this.card);
     this.afterChange({ props: true, templates: true });
+  }
+
+  undo() {
+    this.travel(this.history, this.future);
   }
 
   redo() {
-    if ( !this.future.length ) return;
-    this.history.push(JSON.stringify(this.card));
-    this.card = normalizeCard(JSON.parse(this.future.pop()));
-    this.afterChange({ props: true, templates: true });
+    this.travel(this.future, this.history);
   }
 
-  /** One undoable change. */
   edit(fn, { props = false } = {}) {
     this.pushHistory();
     fn();
     this.afterChange({ props });
   }
 
-  /** A change from a toolbar button (needs a picture). */
   nudge(fn) {
     if ( !this.img || !this.prep ) return;
     this.edit(fn);
@@ -553,7 +528,7 @@ export class CardEditorApp extends ApplicationV2 {
   afterChange({ props = false, templates = false } = {}) {
     if ( props ) this.renderProps();
     else this.syncProps();
-    if ( templates ) this.renderTemplates();
+    if ( templates ) this.markTemplate();
     this.updateStatus();
     this.loadPicture();
     this.refreshPrep();
@@ -564,11 +539,11 @@ export class CardEditorApp extends ApplicationV2 {
 
   loadCard(card, { saved }) {
     this.card = normalizeCard(deepClone(card));
-    if ( !findTemplate(this.card.template) ) {
-      ui.notifications.warn(`${MODULE_TITLE}: o modelo desta carta não existe mais; usei o primeiro da galeria.`);
-      this.card.template = GM_TEMPLATES[0].id;
-    }
     this.savedHash = saved ? contentHash(this.card) : "";
+    if ( ensureTemplate(this.card) ) {
+      const name = this.def().name;
+      ui.notifications.warn(`${MODULE_TITLE}: o modelo desta carta não existe mais. Usei "${name}"${this.card.style ? " e mantive o desenho da moldura" : ""}.`);
+    }
     this.categoryTouched = true;
     this.history = [];
     this.future = [];
@@ -601,20 +576,13 @@ export class CardEditorApp extends ApplicationV2 {
     this.afterChange({ props: true, templates: true });
   }
 
-  /* ---------------------------------------------------------------------------------------------- */
-  /* Picture                                                                                          */
-  /* ---------------------------------------------------------------------------------------------- */
-
   setPicture(src, { keepFraming = false } = {}) {
     if ( !src ) return;
     this.pushHistory();
     const im = this.card.image;
     if ( keepFraming ) im.src = src;
     else Object.assign(im, { src, x: 0, y: 0, scale: 1, rot: 0, flip: false });
-    if ( !this.card.name ) {
-      const base = decodeURIComponent(String(src).split("/").pop() ?? "").replace(/\.[^.]+$/, "").replace(/[-_]+/g, " ").replace(/\s+\w{6,9}$/, "").trim();
-      if ( base && !src.startsWith("data:") ) this.card.name = base.charAt(0).toUpperCase() + base.slice(1);
-    }
+    if ( !this.card.name && !src.startsWith("data:") ) this.card.name = nameFromPath(src).slice(0, 120);
     this.afterChange({ props: true });
   }
 
@@ -625,7 +593,7 @@ export class CardEditorApp extends ApplicationV2 {
     this.img = null;
     this.updateEmpty();
     if ( !src ) return this.requestDraw();
-    this.setBusy("Abrindo a imagem…");
+    this.setBusy("Abrindo a imagem");
     try {
       const img = await loadImage(src);
       if ( this.imgSrc === src ) this.img = img;
@@ -642,11 +610,30 @@ export class CardEditorApp extends ApplicationV2 {
     this.el.empty.hidden = Boolean(this.card.image.src);
   }
 
+  handOver(id, change) {
+    const open = CardEditorApp.instance;
+    const target = open && open !== this ? open : loadDraft();
+    if ( target?.card.id !== id ) return false;
+    change(target);
+    if ( target === open && open.bound ) open.afterChange({ props: true });
+    else saveDraft(target.card, target.savedHash);
+    return true;
+  }
+
   async receiveFile(file) {
     if ( !file?.type?.startsWith("image/") ) return ui.notifications.warn(`${MODULE_TITLE}: isso não é uma imagem.`);
-    this.setBusy("Enviando a imagem…");
+    const id = this.card.id;
+    this.setBusy("Enviando a imagem");
     try {
       const path = await uploadOriginal(file, this.card.name);
+      if ( this.closed ) {
+        const kept = this.handOver(id, target => {
+          Object.assign(target.card.image, { src: path, x: 0, y: 0, scale: 1, rot: 0, flip: false });
+          target.card.name ||= nameFromPath(path).slice(0, 120);
+        });
+        return ui.notifications.info(`${MODULE_TITLE}: imagem enviada para ${path}${kept ? " e guardada na carta" : ""}.`);
+      }
+      if ( this.card.id !== id ) return ui.notifications.info(`${MODULE_TITLE}: imagem enviada para ${path}, mas a carta aberta já era outra.`);
       this.setPicture(path);
     } finally {
       this.setBusy(null);
@@ -686,8 +673,12 @@ export class CardEditorApp extends ApplicationV2 {
     const data = dragData(ev);
     if ( data && (data.uuid || data.type) ) return this.receiveDocument(data);
     const uri = (ev.dataTransfer?.getData("text/uri-list") || ev.dataTransfer?.getData("text/plain") || "").trim();
-    if ( /^(https?:\/\/|data:image\/)/i.test(uri) ) {
-      if ( /^https?:/i.test(uri) && !uri.startsWith(window.location.origin) ) {
+    if ( /^data:image\//i.test(uri) ) {
+      const blob = await (await fetch(uri)).blob();
+      return this.receiveFile(new File([blob], `colada.${extensionOf(blob, "png")}`, { type: blob.type }));
+    }
+    if ( /^https?:\/\//i.test(uri) ) {
+      if ( !uri.startsWith(window.location.origin) ) {
         ui.notifications.warn(`${MODULE_TITLE}: imagem de outro site. Se a gravação falhar, baixe-a e arraste o arquivo.`);
       }
       return this.setPicture(uri);
@@ -703,10 +694,6 @@ export class CardEditorApp extends ApplicationV2 {
     const file = item.getAsFile();
     if ( file ) await this.receiveFile(new File([file], `colada.${(file.type.split("/")[1] || "png")}`, { type: file.type }));
   }
-
-  /* ---------------------------------------------------------------------------------------------- */
-  /* Framing the picture                                                                              */
-  /* ---------------------------------------------------------------------------------------------- */
 
   windowCentre() {
     const b = this.prep?.box ?? { x: 0, y: 0, w: 1, h: 1 };
@@ -739,10 +726,6 @@ export class CardEditorApp extends ApplicationV2 {
       Object.assign(this.card.image, { x: 0, y: 0, rot: 0, scale: mode === "contain" ? containScale(this.prep, this.img) : 1 });
     });
   }
-
-  /* ---------------------------------------------------------------------------------------------- */
-  /* Pointer, wheel and keys on the card                                                              */
-  /* ---------------------------------------------------------------------------------------------- */
 
   toCard(ev) {
     const r = this.el.stage.getBoundingClientRect();
@@ -812,7 +795,6 @@ export class CardEditorApp extends ApplicationV2 {
     this.afterChange();
   }
 
-  /** Wheel and arrow keys group their changes into one undo step. */
   grouped(fn) {
     if ( !this.groupTimer ) this.pushHistory();
     clearTimeout(this.groupTimer);
@@ -876,10 +858,6 @@ export class CardEditorApp extends ApplicationV2 {
     this.grouped(fn);
   }
 
-  /* ---------------------------------------------------------------------------------------------- */
-  /* Drawing                                                                                          */
-  /* ---------------------------------------------------------------------------------------------- */
-
   requestDraw() {
     if ( this.frame ) return;
     this.frame = requestAnimationFrame(() => {
@@ -892,7 +870,6 @@ export class CardEditorApp extends ApplicationV2 {
     });
   }
 
-  /** Display prep scale for the current window size (quantized, so resizing does not rebuild it). */
   wantedScale() {
     const def = this.def();
     if ( !def ) return 1;
@@ -905,7 +882,6 @@ export class CardEditorApp extends ApplicationV2 {
     return clamp(Math.ceil(fit * dpr * 4) / 4, 0.25, 3);
   }
 
-  /** Rebuild the template canvases when the template, its style or the display size changes. */
   async refreshPrep() {
     const def = this.def();
     if ( !def ) return;
@@ -917,7 +893,7 @@ export class CardEditorApp extends ApplicationV2 {
         const want = this.prepWant;
         const d = this.def();
         if ( !d ) break;
-        if ( !this.prep ) this.setBusy("Preparando a moldura…");
+        if ( !this.prep ) this.setBusy("Preparando a moldura");
         const prep = await prepare(d, this.card.style, this.wantedScale());
         if ( this.prepWant === want || !this.prep ) {
           this.prep = prep;
@@ -1013,30 +989,49 @@ export class CardEditorApp extends ApplicationV2 {
   updateStatus() {
     const el = this.el?.state;
     if ( !el ) return;
-    const saved = getCards().some(c => c.id === this.card.id);
-    if ( this.dirty ) el.innerHTML = `<i class="fa-solid fa-circle ce-dot"></i> ${saved ? "Alterações não salvas" : "Carta nova (não salva)"}`;
-    else if ( this.card.file ) el.innerHTML = `<i class="fa-solid fa-check"></i> Salva em <code>${escapeHTML(this.card.file)}</code>`;
+    const saved = isStored(this.card.id);
+    if ( this.dirty ) el.innerHTML = `<i class="ce-ic ce-ic-circle ce-dot"></i> ${saved ? "Alterações não salvas" : "Carta nova, ainda não salva"}`;
+    else if ( this.card.file ) el.innerHTML = `<i class="ce-ic ce-ic-check"></i> Salva em <code>${escapeHTML(this.card.file)}</code>`;
     else el.textContent = "";
     this.el.root.querySelector('[data-act="undo"]')?.toggleAttribute("disabled", !this.history.length);
     this.el.root.querySelector('[data-act="redo"]')?.toggleAttribute("disabled", !this.future.length);
   }
 
-  /* ---------------------------------------------------------------------------------------------- */
-  /* Left panel                                                                                       */
-  /* ---------------------------------------------------------------------------------------------- */
+  keepFocus(box, render) {
+    const el = box.contains(document.activeElement) ? document.activeElement : null;
+    const key = el ? ["path", "act", "id", "tpl", "card"].filter(k => el.dataset[k] !== undefined).map(k => `[data-${k}="${CSS.escape(el.dataset[k])}"]`).join("") : "";
+    render();
+    if ( key ) box.querySelector(key)?.focus({ preventScroll: true });
+  }
+
+  markTemplate() {
+    for ( const el of this.el.templates.querySelectorAll("[data-tpl]") ) {
+      const on = el.dataset.tpl === this.card.template;
+      el.setAttribute("aria-pressed", String(on));
+      el.closest(".ce-tpl").classList.toggle("active", on);
+    }
+  }
 
   renderTemplates() {
+    this.keepFocus(this.el.templates, () => this.drawTemplates());
+    this.markTemplate();
+  }
+
+  drawTemplates() {
     const box = this.el.templates;
-    for ( const c of this.el.root.querySelectorAll(".ce-chip") ) c.classList.toggle("active", c.dataset.filter === this.filter);
+    for ( const c of this.el.root.querySelectorAll(".ce-chip") ) {
+      c.classList.toggle("active", c.dataset.filter === this.filter);
+      c.setAttribute("aria-pressed", String(c.dataset.filter === this.filter));
+    }
     const list = allTemplates().filter(t => this.filter === "todos" || t.category === this.filter);
     const mine = list.filter(t => t.kind === "raster" || !t.builtin);
     const module = list.filter(t => t.kind === "vetor" && t.builtin);
     const tile = t => {
       const cat = CATEGORIES[t.category];
-      const del = t.builtin ? "" : `<button type="button" class="ce-tpl-del" data-act="deleteTemplate" data-id="${t.id}" title="Apagar modelo"><i class="fa-solid fa-xmark"></i></button>`;
-      return `<div class="ce-tpl${t.id === this.card.template ? " active" : ""}" data-tpl="${t.id}" title="${escapeHTML(t.name)} (${cat?.label ?? ""})" role="button" tabindex="0">`
+      const del = t.builtin ? "" : `<button type="button" class="ce-tpl-del" data-act="deleteTemplate" data-id="${t.id}" title="Apagar o modelo ${escapeHTML(t.name)}"><i class="ce-ic ce-ic-x"></i></button>`;
+      return `<div class="ce-tpl"><button type="button" class="ce-tpl-open" data-tpl="${t.id}" title="${escapeHTML(t.name)} (${cat?.label ?? ""})">`
         + `<span class="ce-tpl-img"><img alt="" data-thumb="${t.id}"></span>`
-        + `<span class="ce-tpl-name"><i class="${cat?.icon ?? ""}"></i> ${escapeHTML(t.name)}</span>${del}</div>`;
+        + `<span class="ce-tpl-name"><i class="${cat?.icon ?? ""}"></i> ${escapeHTML(t.name)}</span></button>${del}</div>`;
     };
     box.innerHTML = (mine.length ? `<h4>Seus modelos</h4><div class="ce-grid">${mine.map(tile).join("")}</div>` : "")
       + (module.length ? `<h4>Modelos do módulo</h4><div class="ce-grid">${module.map(tile).join("")}</div>` : "")
@@ -1054,34 +1049,38 @@ export class CardEditorApp extends ApplicationV2 {
   }
 
   renderLibrary() {
-    const q = this.query.trim().toLowerCase();
-    const cards = getCards().filter(c => !q || c.name.toLowerCase().includes(q));
+    this.keepFocus(this.el.library, () => this.drawLibrary());
+  }
+
+  drawLibrary() {
+    const q = fold(this.query);
+    const cards = getCards().filter(c => !q || fold(c.name).includes(q));
     const box = this.el.library;
     if ( !cards.length ) {
-      box.innerHTML = `<p class="ce-none">${q ? "Nada encontrado." : "Nenhuma carta salva ainda. Monte uma carta e clique em Salvar."}</p>`;
+      box.innerHTML = `<p class="ce-none">${q ? "Nada encontrado." : "Nenhuma carta salva ainda. Monte uma carta e clique em Salvar carta."}</p>`;
       return;
     }
     box.innerHTML = cards.map(c => {
       const cat = CATEGORIES[c.category];
       const tpl = findTemplate(c.template);
-      const thumb = c.file ? `<img src="${escapeHTML(c.file)}" alt="">` : `<span class="ce-noimg"><i class="fa-solid fa-image"></i></span>`;
-      const linked = c.actorUuid ? ` · <i class="fa-solid fa-link" title="Ligada a um ator"></i>` : "";
-      return `<div class="ce-card${c.id === this.card.id ? " active" : ""}" data-card="${c.id}" title="Clique para editar">`
+      const thumb = c.file ? `<img src="${escapeHTML(c.file)}" alt="">` : `<span class="ce-noimg"><i class="ce-ic ce-ic-image"></i></span>`;
+      const linked = c.actorUuid ? ` <i class="ce-ic ce-ic-link" title="Ligada a um ator"></i>` : "";
+      return `<div class="ce-card${c.id === this.card.id ? " active" : ""}"><button type="button" class="ce-card-open" data-card="${c.id}" title="Editar esta carta">`
         + `<span class="ce-card-img">${thumb}</span>`
-        + `<span class="ce-card-info"><b>${escapeHTML(c.name || "Sem nome")}</b><small><i class="${cat.icon}"></i> ${cat.label} · ${escapeHTML(tpl?.name ?? "modelo apagado")}${linked}</small></span>`
+        + `<span class="ce-card-info"><b>${escapeHTML(c.name || "Sem nome")}</b><small><i class="${cat.icon}"></i> ${cat.label}, ${escapeHTML(tpl?.name ?? "modelo apagado")}${linked}</small></span></button>`
         + `<span class="ce-card-btns">`
-        + `<button type="button" data-act="useCard" data-id="${c.id}" title="Usar como ator ou token"><i class="fa-solid fa-user-plus"></i></button>`
-        + `<button type="button" data-act="duplicateCard" data-id="${c.id}" title="Duplicar"><i class="fa-solid fa-copy"></i></button>`
-        + `<button type="button" data-act="deleteCard" data-id="${c.id}" title="Tirar da biblioteca"><i class="fa-solid fa-trash"></i></button>`
+        + `<button type="button" data-act="useCard" data-id="${c.id}" title="Usar como ator ou token"><i class="ce-ic ce-ic-user-plus"></i></button>`
+        + `<button type="button" data-act="duplicateCard" data-id="${c.id}" title="Duplicar"><i class="ce-ic ce-ic-copy"></i></button>`
+        + `<button type="button" data-act="deleteCard" data-id="${c.id}" title="Tirar da biblioteca"><i class="ce-ic ce-ic-trash"></i></button>`
         + `</span></div>`;
     }).join("");
   }
 
-  /* ---------------------------------------------------------------------------------------------- */
-  /* Right panel                                                                                      */
-  /* ---------------------------------------------------------------------------------------------- */
-
   renderProps() {
+    this.keepFocus(this.el.props, () => this.drawProps());
+  }
+
+  drawProps() {
     const c = this.card;
     const def = this.def();
     const vec = def?.kind === "vetor";
@@ -1091,7 +1090,7 @@ export class CardEditorApp extends ApplicationV2 {
       if ( d.open ) open.add(d.dataset.sec);
       else open.delete(d.dataset.sec);
     }
-    const sec = (id, title, icon, body) => `<details data-sec="${id}"${open.has(id) ? " open" : ""}><summary><i class="${icon}"></i> ${title}</summary><div class="ce-sec">${body}</div></details>`;
+    const sec = (id, title, icon, body) => `<details data-sec="${id}"${open.has(id) ? " open" : ""}><summary><i class="${icon}"></i> ${title}<i class="ce-ic ce-ic-chevron-right ce-arrow"></i></summary><div class="ce-sec">${body}</div></details>`;
     const row = (label, control, cls = "") => `<label class="ce-row ${cls}"><span>${label}</span>${control}</label>`;
     const range = (path, min, max, step, fmt, extra = "") => {
       const v = getPath(c, path);
@@ -1104,7 +1103,7 @@ export class CardEditorApp extends ApplicationV2 {
     const sel = (path, table, rebuild = false) => `<select data-path="${path}"${rebuild ? " data-rebuild" : ""}>${options(table, getPath(c, path))}</select>`;
     const col = (path, fallback, reset = false) => {
       const v = getPath(c, path) ?? fallback;
-      return `<span class="ce-color"><input type="color" data-path="${path}" value="${v}">${reset ? `<button type="button" class="ce-mini" data-act="resetColor" data-path="${path}" title="Voltar à cor do metal"><i class="fa-solid fa-rotate-left"></i></button>` : ""}</span>`;
+      return `<span class="ce-color"><input type="color" data-path="${path}" value="${v}">${reset ? `<button type="button" class="ce-mini" data-act="resetColor" data-path="${path}" title="Voltar à cor do metal"><i class="ce-ic ce-ic-history"></i></button>` : ""}</span>`;
     };
     const chk = (path, label, rebuild = false) => `<label class="ce-check"><input type="checkbox" data-path="${path}"${getPath(c, path) ? " checked" : ""}${rebuild ? " data-rebuild" : ""}> ${label}</label>`;
 
@@ -1112,28 +1111,28 @@ export class CardEditorApp extends ApplicationV2 {
     let linked = "";
     if ( c.actorUuid ) {
       const actor = globalThis.fromUuidSync?.(c.actorUuid);
-      linked = `<div class="ce-linked"><i class="fa-solid fa-link"></i> Ligada a <b>${escapeHTML(actor?.name ?? "um ator apagado")}</b></div>`;
+      linked = `<div class="ce-linked"><i class="ce-ic ce-ic-link"></i> Ligada a <b>${escapeHTML(actor?.name ?? "um ator apagado")}</b></div>`;
     }
-    let html = sec("carta", "Carta", "fa-solid fa-id-card",
+    let html = sec("carta", "Carta", "ce-ic ce-ic-contact",
       row("Nome", `<input type="text" data-path="name" value="${escapeHTML(c.name)}" placeholder="Nome do personagem" maxlength="120">`)
       + row("Categoria", `<select data-path="category" data-cat>${options(catOptions, c.category)}</select>`)
       + row("Modelo", `<span class="ce-tplname">${escapeHTML(def?.name ?? "?")}</span>`)
       + linked
-      + `<button type="button" class="ce-wide ce-small" data-act="chooseActor"><i class="fa-solid fa-user"></i> Pegar o retrato de um ator…</button>`);
+      + `<button type="button" class="ce-wide ce-small" data-act="chooseActor"><i class="ce-ic ce-ic-user"></i> Pegar o retrato de um ator</button>`);
 
-    html += sec("imagem", "Imagem", "fa-solid fa-image",
-      (c.image.src ? `<div class="ce-path" title="${escapeHTML(c.image.src)}">${escapeHTML(c.image.src.startsWith("data:") ? "(imagem colada)" : c.image.src)}</div>` : `<p class="ce-hintline">Sem imagem. Arraste uma para a carta ou use os botões abaixo dela.</p>`)
+    html += sec("imagem", "Imagem", "ce-ic ce-ic-image",
+      (c.image.src ? `<div class="ce-path" title="${escapeHTML(c.image.src)}">${escapeHTML(c.image.src.startsWith("data:") ? "Imagem colada" : c.image.src)}</div>` : `<p class="ce-hintline">Sem imagem. Arraste uma para a carta ou use os botões abaixo dela.</p>`)
       + row("Zoom", logRange("image.scale", -4.3, 4, "pct"))
       + row("Girar", range("image.rot", -180, 180, 0.5, "deg"))
       + row("Horizontal", range("image.x", -1.5, 1.5, 0.001, "pct"))
       + row("Vertical", range("image.y", -1.5, 1.5, 0.001, "pct"))
       + chk("image.flip", "Espelhar")
-      + `<div class="ce-subhead">Ajustes <button type="button" class="ce-mini" data-act="resetAdjust" title="Zerar ajustes"><i class="fa-solid fa-rotate-left"></i></button></div>`
+      + `<div class="ce-subhead">Ajustes <button type="button" class="ce-mini" data-act="resetAdjust" title="Zerar ajustes"><i class="ce-ic ce-ic-history"></i></button></div>`
       + row("Brilho", range("image.brightness", 0.2, 2, 0.01, "pct"))
       + row("Contraste", range("image.contrast", 0.2, 2, 0.01, "pct"))
       + row("Saturação", range("image.saturation", 0, 2.5, 0.01, "pct")));
 
-    html += sec("janela", "Fundo atrás da imagem", "fa-solid fa-fill-drip",
+    html += sec("janela", "Fundo atrás da imagem", "ce-ic ce-ic-paint-bucket",
       `<p class="ce-hintline">Aparece onde a imagem não cobre a janela (imagens com fundo transparente).</p>`
       + row("Fundo", sel("windowBg.mode", WINDOW_BG, true))
       + (c.windowBg.mode !== "nenhum" ? row("Cor", col("windowBg.color", "#3b3142")) : "")
@@ -1143,7 +1142,7 @@ export class CardEditorApp extends ApplicationV2 {
     if ( vec && st ) {
       const pal = paletteOf(st);
       const cardType = st.card;
-      html += sec("moldura", "Moldura", "fa-solid fa-border-all",
+      html += sec("moldura", "Moldura", "ce-ic ce-ic-grid-3x3",
         row("Formato da carta", sel("style.card", Object.fromEntries(Object.entries(CARD_TYPES).map(([k, v]) => [k, v.label])), true))
         + (cardType !== "redondo" ? row("Janela", sel("style.shape", SHAPES)) : "")
         + row("Metal", sel("style.metal", Object.fromEntries(Object.entries(METALS).map(([k, v]) => [k, v.label])), true))
@@ -1156,29 +1155,29 @@ export class CardEditorApp extends ApplicationV2 {
         + row("Margem", range("style.margin", 16, 90, 1, "px"))
         + chk("style.double", "Moldura dupla")
         + chk("style.edge", "Filete na beirada da carta")
-        + `<div class="ce-btnrow"><button type="button" class="ce-small" data-act="resetStyle"><i class="fa-solid fa-rotate-left"></i> Voltar ao modelo</button>`
-        + `<button type="button" class="ce-small" data-act="saveStyleAsTemplate"><i class="fa-solid fa-star"></i> Salvar como modelo</button></div>`);
-      html += sec("fundo", "Fundo da carta", "fa-solid fa-scroll",
+        + `<div class="ce-btnrow"><button type="button" class="ce-small" data-act="resetStyle"><i class="ce-ic ce-ic-history"></i> Voltar ao modelo</button>`
+        + `<button type="button" class="ce-small" data-act="saveStyleAsTemplate"><i class="ce-ic ce-ic-star"></i> Salvar como modelo</button></div>`);
+      html += sec("fundo", "Fundo da carta", "ce-ic ce-ic-scroll",
         row("Tipo", sel("style.background", BACKGROUNDS, true))
         + (st.background !== "transparente" ? row("Cor 1", col("style.bg1", "#f3e2b9")) : "")
         + (!["transparente", "liso"].includes(st.background) ? row("Cor 2", col("style.bg2", "#b98a4e")) : "")
         + (st.background !== "transparente" ? chk("style.vignette", "Escurecer as beiradas") : "")
         + (["pergaminho", "estrelado", "pedra", "madeira", "marmore"].includes(st.background) || ["espinhos", "estrelas", "runas"].includes(st.ornament)
-          ? row("Variação", `<span class="ce-range"><input type="number" data-path="style.seed" min="1" max="99999" step="1" value="${st.seed}"><button type="button" class="ce-mini" data-act="randomSeed" title="Sortear"><i class="fa-solid fa-dice"></i></button></span>`) : ""));
+          ? row("Variação", `<span class="ce-range"><input type="number" data-path="style.seed" min="1" max="99999" step="1" value="${st.seed}"><button type="button" class="ce-mini" data-act="randomSeed" title="Sortear"><i class="ce-ic ce-ic-dice"></i></button></span>`) : ""));
     }
     else {
-      html += sec("moldura", "Cores do modelo", "fa-solid fa-palette",
+      html += sec("moldura", "Cores do modelo", "ce-ic ce-ic-palette",
         `<p class="ce-hintline">A moldura e o fundo vêm da imagem do modelo. Dá para mudar o tom inteiro dela aqui.</p>`
         + row("Matiz", range("tint.hue", -180, 180, 1, "deg"))
         + row("Saturação", range("tint.sat", 0, 2.5, 0.01, "pct"))
         + row("Brilho", range("tint.light", 0.3, 1.8, 0.01, "pct"))
-        + `<div class="ce-btnrow"><button type="button" class="ce-small" data-act="resetTint"><i class="fa-solid fa-rotate-left"></i> Cores originais</button></div>`);
+        + `<div class="ce-btnrow"><button type="button" class="ce-small" data-act="resetTint"><i class="ce-ic ce-ic-history"></i> Cores originais</button></div>`);
     }
 
     const L = c.label;
     const fonts = Object.fromEntries(fontChoices().map(f => [f, f]));
     if ( L.font && !fonts[L.font] ) fonts[L.font] = L.font;
-    html += sec("nome", "Nome na carta", "fa-solid fa-signature",
+    html += sec("nome", "Nome na carta", "ce-ic ce-ic-signature",
       chk("label.on", "Escrever o nome na carta", true)
       + (L.on
         ? row("Texto", `<input type="text" data-path="label.text" value="${escapeHTML(L.text)}" placeholder="${escapeHTML(c.name || "Nome da carta")}" maxlength="80">`)
@@ -1198,12 +1197,12 @@ export class CardEditorApp extends ApplicationV2 {
     const prepH = this.prep?.h ?? (vec ? windowOf(st).H : 750);
     const scales = Object.fromEntries([0.5, 1, 1.5, 2, 3, 4].map(k => [k, `×${String(k).replace(".", ",")} (${Math.round(prepW * k)} × ${Math.round(prepH * k)} px)`]));
     const worldFormat = setting("formato", "webp");
-    html += sec("arquivo", "Arquivo", "fa-solid fa-file-image",
+    html += sec("arquivo", "Arquivo", "ce-ic ce-ic-file-image",
       row("Resolução", `<select data-path="output.scale" data-type="num">${options(scales, c.output.scale)}</select>`)
       + row("Formato", sel("output.format", { "": `Padrão do mundo (${worldFormat === "png" ? "PNG" : "WebP"})`, webp: "WebP", png: "PNG" }))
       + `<div class="ce-folder"><span>Pasta</span><code title="${escapeHTML(rootFolder())}">${escapeHTML(rootFolder())}</code>`
-      + `<button type="button" class="ce-mini" data-act="pickFolder" title="Escolher outra pasta"><i class="fa-solid fa-folder-tree"></i></button>`
-      + (setting("pasta", "") ? `<button type="button" class="ce-mini" data-act="resetFolder" title="Voltar à pasta do mundo"><i class="fa-solid fa-rotate-left"></i></button>` : "")
+      + `<button type="button" class="ce-mini" data-act="pickFolder" title="Escolher outra pasta"><i class="ce-ic ce-ic-folder-input"></i></button>`
+      + (setting("pasta", "") ? `<button type="button" class="ce-mini" data-act="resetFolder" title="Voltar à pasta do mundo"><i class="ce-ic ce-ic-history"></i></button>` : "")
       + `</div><p class="ce-hintline">Cada categoria vai para uma subpasta: ${Object.values(CATEGORIES).map(k => k.folder).join(", ")}.</p>`);
 
     this.el.props.innerHTML = html;
@@ -1216,10 +1215,9 @@ export class CardEditorApp extends ApplicationV2 {
     return String(v);
   }
 
-  /** Put the current values back into the fields (after dragging, wheel, undo...). */
   syncProps() {
     for ( const el of this.el.props.querySelectorAll("[data-path]") ) {
-      if ( el === document.activeElement && el.type !== "range" ) continue;
+      if ( el === document.activeElement && el.type !== "range" && this.fieldActive === el.dataset.path ) continue;
       const v = getPath(this.card, el.dataset.path);
       if ( el.type === "checkbox" ) el.checked = Boolean(v);
       else if ( el.dataset.map === "log" ) el.value = Math.log2(v);
@@ -1231,16 +1229,20 @@ export class CardEditorApp extends ApplicationV2 {
     }
   }
 
-  /**
-   * A field of the right panel changed. Sliders, colours and texts apply live on "input" (one undo step
-   * per drag/typing session, closed by "change"); checkboxes and selects apply on "change".
-   */
   onField(ev) {
     const el = ev.target.closest("[data-path]");
     if ( !el ) return;
     const path = el.dataset.path;
     const discrete = el.type === "checkbox" || el.tagName === "SELECT";
     if ( ev.type === "input" && discrete ) return;
+    if ( el.type === "number" && el.value.trim() === "" ) {
+      if ( ev.type === "change" ) {
+        el.value = getPath(this.card, path);
+        this.fieldActive = null;
+        this.afterChange();
+      }
+      return;
+    }
     let value;
     if ( el.type === "checkbox" ) value = el.checked;
     else if ( el.dataset.map === "log" ) value = 2 ** Number(el.value);
@@ -1249,7 +1251,6 @@ export class CardEditorApp extends ApplicationV2 {
     if ( typeof value === "number" && !Number.isFinite(value) ) return;
 
     if ( ev.type === "change" && !discrete ) {
-      /* end of a drag / typing session */
       this.fieldActive = null;
       if ( getPath(this.card, path) !== value ) this.applyField(path, value, el);
       this.afterChange({ props: el.hasAttribute("data-rebuild") });
@@ -1262,7 +1263,6 @@ export class CardEditorApp extends ApplicationV2 {
     this.applyField(path, value, el);
     const rebuild = discrete && (el.hasAttribute("data-rebuild") || path === "output.scale");
     this.afterChange({ props: rebuild });
-    if ( path === "category" ) this.renderTemplates();
   }
 
   applyField(path, value, el) {
@@ -1273,12 +1273,7 @@ export class CardEditorApp extends ApplicationV2 {
     if ( out ) out.textContent = this.fmt(out.dataset.fmt, getPath(this.card, path));
   }
 
-  /* ---------------------------------------------------------------------------------------------- */
-  /* Saving                                                                                           */
-  /* ---------------------------------------------------------------------------------------------- */
-
-  /** Render the card at its output scale. */
-  async renderOutput(card = this.card) {
+  async renderOutput(card) {
     const def = findTemplate(card.template);
     if ( !def ) throw new Error("o modelo desta carta não existe mais");
     const prep = await prepare(def, card.style, card.output.scale);
@@ -1287,14 +1282,13 @@ export class CardEditorApp extends ApplicationV2 {
     return composeCard(prep, card, { image, placeholder: !image }).canvas;
   }
 
-  /** Make sure the label font is ready before drawing with it (fonts load lazily). */
   async loadFont(L) {
     try {
       await document.fonts?.load?.(labelFont(L, 48));
-    } catch ( err ) { /* the fallback font is used */ }
+    } catch ( err ) { }
   }
 
-  formatOf(card = this.card) {
+  formatOf(card) {
     return card.output.format || setting("formato", "webp") || "webp";
   }
 
@@ -1308,33 +1302,43 @@ export class CardEditorApp extends ApplicationV2 {
       this.card.name = name.trim() || "Sem nome";
       this.afterChange({ props: true });
     }
-    if ( !this.card.image.src && !(await this.confirm("Salvar sem imagem", "A carta está sem imagem (vai sair com a silhueta). Salvar assim mesmo?")) ) return;
-    if ( !this.dirty && this.card.file && getCards().some(c => c.id === this.card.id) ) {
+    if ( !this.card.image.src && !(await this.confirm("Salvar sem imagem", "A carta está sem imagem e vai sair com a silhueta. Salvar assim mesmo?")) ) return;
+    if ( !this.dirty && this.card.file && isStored(this.card.id) ) {
+      if ( findCard(this.card.id).actorUuid !== this.card.actorUuid ) {
+        await upsertCard(this.card);
+        if ( !thenUse ) return ui.notifications.info(`${MODULE_TITLE}: ator ligado à carta "${this.card.name}".`);
+      }
       if ( thenUse ) return this.openUseDialog(this.card);
       return ui.notifications.info(`${MODULE_TITLE}: nada mudou desde o último salvamento.`);
     }
     this.busy = true;
-    this.setBusy("Salvando a carta…");
+    this.setBusy("Salvando a carta");
     try {
-      const canvas = await this.renderOutput();
-      const blob = await canvasToBlob(canvas, this.formatOf());
-      const ext = extensionOf(blob, this.formatOf());
-      const dir = `${rootFolder()}/${CATEGORIES[this.card.category].folder}`;
-      const name = `${slug(this.card.name)}-${Date.now().toString(36)}.${ext}`;
-      const path = await uploadBlob(blob, dir, name);
-      this.card.file = path;
-      this.card.updated = Date.now();
-      const stored = await upsertCard(this.card);
-      this.card = stored;
-      this.savedHash = contentHash(this.card);
-      saveDraft(this.card, this.savedHash);
+      const card = deepClone(this.card);
+      const canvas = await this.renderOutput(card);
+      const blob = await canvasToBlob(canvas, this.formatOf(card));
+      const ext = extensionOf(blob, this.formatOf(card));
+      const dir = `${rootFolder()}/${CATEGORIES[card.category].folder}`;
+      card.file = await uploadBlob(blob, dir, stamped(slug(card.name), ext));
+      card.updated = Date.now();
+      const stored = await upsertCard(card);
+      if ( this.card.id === stored.id ) {
+        this.card.file = stored.file;
+        this.card.updated = stored.updated;
+        this.savedHash = contentHash(card);
+        if ( !this.closed ) saveDraft(this.card, this.savedHash);
+      }
+      if ( this.closed ) this.handOver(stored.id, target => {
+        Object.assign(target.card, { file: stored.file, updated: stored.updated });
+        target.savedHash = contentHash(card);
+      });
       this.updateStatus();
       this.renderLibrary();
-      ui.notifications.info(`${MODULE_TITLE}: carta "${this.card.name}" salva.`);
-      if ( thenUse ) {
+      ui.notifications.info(`${MODULE_TITLE}: carta "${stored.name}" salva.`);
+      if ( thenUse && !this.closed ) {
         this.busy = false;
         this.setBusy(null);
-        await this.openUseDialog(this.card);
+        await this.openUseDialog(stored);
       }
     } finally {
       this.busy = false;
@@ -1345,11 +1349,12 @@ export class CardEditorApp extends ApplicationV2 {
   async download() {
     if ( this.busy ) return;
     this.busy = true;
-    this.setBusy("Gerando a imagem…");
+    this.setBusy("Gerando a imagem");
     try {
-      const canvas = await this.renderOutput();
-      const blob = await canvasToBlob(canvas, this.formatOf());
-      downloadBlob(blob, `${slug(this.card.name)}.${extensionOf(blob, this.formatOf())}`);
+      const card = deepClone(this.card);
+      const canvas = await this.renderOutput(card);
+      const blob = await canvasToBlob(canvas, this.formatOf(card));
+      downloadBlob(blob, `${slug(card.name)}.${extensionOf(blob, this.formatOf(card))}`);
     } finally {
       this.busy = false;
       this.setBusy(null);
@@ -1357,29 +1362,15 @@ export class CardEditorApp extends ApplicationV2 {
   }
 
   async cardRatio(card) {
-    const def = findTemplate(card.template);
-    if ( !def ) return 1;
-    if ( def.kind === "vetor" ) {
-      const g = windowOf(styleFor(def, card.style));
-      return g.H / g.W;
-    }
-    const k = await keyTemplate(def.src, def.key, def.tol);
-    return k.h / k.w;
+    const img = await loadImage(card.file);
+    return img.naturalHeight / img.naturalWidth || 1;
   }
 
-  /* ---------------------------------------------------------------------------------------------- */
-  /* Modal dialogs (inside the window)                                                                */
-  /* ---------------------------------------------------------------------------------------------- */
-
-  /**
-   * Show a dialog over the editor. `build(body)` fills it; `onSubmit(form)` returns the result
-   * (or throws to keep the dialog open). Resolves with the result, or null when cancelled.
-   */
-  modal({ title, icon = "fa-solid fa-id-badge", body, submit = "OK", wide = false, onRender, onSubmit, cancel = "Cancelar" }) {
+  modal({ title, icon = "ce-ic ce-ic-id-badge", body, submit = "OK", wide = false, onRender, onSubmit, cancel = "Cancelar" }) {
     this.closeModal(null);
     const m = this.el.modal;
     m.hidden = false;
-    m.innerHTML = `<form class="ce-dialog${wide ? " wide" : ""}" autocomplete="off">
+    m.innerHTML = `<form class="ce-dialog${wide ? " wide" : ""}" autocomplete="off" role="dialog" aria-modal="true" aria-label="${escapeHTML(title)}">
       <header><i class="${icon}"></i> ${escapeHTML(title)}</header>
       <div class="ce-dialog-body">${body}</div>
       <footer>${cancel ? `<button type="button" data-modal="cancel">${escapeHTML(cancel)}</button>` : ""}${submit ? `<button type="submit" class="ce-primary">${submit}</button>` : ""}</footer>
@@ -1396,16 +1387,17 @@ export class CardEditorApp extends ApplicationV2 {
       form.addEventListener("submit", async ev => {
         ev.preventDefault();
         const btn = form.querySelector("button[type=submit]");
-        if ( btn?.disabled ) return;
+        if ( !btn || btn.disabled ) return;
         try {
-          if ( btn ) btn.disabled = true;
+          btn.disabled = true;
           const result = onSubmit ? await onSubmit(form) : true;
-          if ( result === undefined ) return; /* stay open */
-          this.closeModal(result);
+          if ( result === undefined ) return;
+          if ( form.isConnected ) this.closeModal(result);
+          else resolve(result);
         } catch ( err ) {
           reportError(err, title);
         } finally {
-          if ( btn ) btn.disabled = false;
+          btn.disabled = false;
         }
       });
       try {
@@ -1429,13 +1421,13 @@ export class CardEditorApp extends ApplicationV2 {
   }
 
   async confirm(title, text) {
-    const r = await this.modal({ title, icon: "fa-solid fa-circle-question", body: `<p>${escapeHTML(text)}</p>`, submit: "Sim", onSubmit: () => true });
+    const r = await this.modal({ title, icon: "ce-ic ce-ic-circle-help", body: `<p>${escapeHTML(text)}</p>`, submit: "Sim", onSubmit: () => true });
     return r === true;
   }
 
   async prompt(title, label, value = "") {
     const r = await this.modal({
-      title, icon: "fa-solid fa-pen",
+      title, icon: "ce-ic ce-ic-pencil",
       body: `<label class="ce-row"><span>${escapeHTML(label)}</span><input type="text" name="v" value="${escapeHTML(value)}" maxlength="120" autofocus></label>`,
       submit: "OK",
       onSubmit: form => form.elements.v.value
@@ -1446,16 +1438,16 @@ export class CardEditorApp extends ApplicationV2 {
   async openActorPicker() {
     const actors = actorChoices();
     if ( !actors.length ) return ui.notifications.info(`${MODULE_TITLE}: não há atores neste mundo.`);
-    const body = `<input type="search" class="ce-actor-search" placeholder="Buscar ator…" data-keyboard-focus="true" autofocus>
+    const body = `<input type="search" class="ce-actor-search" placeholder="Buscar ator" aria-label="Buscar ator" data-keyboard-focus="true" autofocus>
       <div class="ce-actor-list">${actors.map(a => `<button type="button" class="ce-actor" data-actor="${a.id}"><img src="${escapeHTML(a.img || DEFAULT_TOKEN)}" alt=""><span>${escapeHTML(a.name)}</span><small>${escapeHTML(a.type)}</small></button>`).join("")}</div>
       <p class="ce-hintline">O retrato do ator vira a imagem da carta, e a carta fica ligada a ele.</p>`;
     const id = await this.modal({
-      title: "Pegar o retrato de um ator", icon: "fa-solid fa-user", body, submit: "", wide: true,
+      title: "Pegar o retrato de um ator", icon: "ce-ic ce-ic-user", body, submit: "", wide: true,
       onRender: form => {
         const search = form.querySelector(".ce-actor-search");
         search.addEventListener("input", () => {
-          const q = search.value.trim().toLowerCase();
-          for ( const b of form.querySelectorAll(".ce-actor") ) b.hidden = q && !b.textContent.toLowerCase().includes(q);
+          const q = fold(search.value);
+          for ( const b of form.querySelectorAll(".ce-actor") ) b.hidden = Boolean(q) && !fold(b.textContent).includes(q);
         });
         form.addEventListener("click", ev => {
           const b = ev.target.closest(".ce-actor");
@@ -1468,7 +1460,6 @@ export class CardEditorApp extends ApplicationV2 {
     if ( actor ) this.linkActor(actor);
   }
 
-  /** "Use as": new actor, existing actor or the selected tokens. */
   async openUseDialog(card) {
     if ( !card?.file ) return;
     const types = actorTypes();
@@ -1493,7 +1484,7 @@ export class CardEditorApp extends ApplicationV2 {
           <div data-for="novo">
             <label class="ce-row"><span>Nome</span><input type="text" name="name" value="${escapeHTML(card.name)}" maxlength="120"></label>
             <label class="ce-row"><span>Tipo</span><select name="type">${types.map(t => opt(t.type, t.label, typeGuess)).join("")}</select></label>
-            <label class="ce-row"><span>Pasta</span><select name="folder">${opt("auto", `${MODULE_TITLE} › ${cat.plural}`, "auto")}${opt("none", "Sem pasta", "")}${folders.map(f => opt(f.id, f.name, "")).join("")}</select></label>
+            <label class="ce-row"><span>Pasta</span><select name="folder">${opt("auto", `${MODULE_TITLE} / ${cat.plural}`, "auto")}${opt("none", "Sem pasta", "")}${folders.map(f => opt(f.id, f.name, "")).join("")}</select></label>
             ${players.length ? `<label class="ce-row"><span>Dono</span><select name="owner">${opt("", "Ninguém (só o mestre)", "")}${players.map(u => opt(u.id, u.name, "")).join("")}</select></label>` : ""}
           </div>
           <div data-for="existente">
@@ -1505,11 +1496,11 @@ export class CardEditorApp extends ApplicationV2 {
             <label class="ce-check"><input type="checkbox" name="useToken" checked> Usar a carta como imagem do token</label>
           </div>
           ${Math.abs(ratio - 1) > 0.06 ? `<label class="ce-row" data-for="novo existente tokens"><span>Token</span><select name="tokenMode">${options(TOKEN_MODES, "inteira")}</select></label>` : ""}
-          <p class="ce-hintline" data-for="tokens">Só a imagem dos tokens selecionados muda; os atores continuam como estão.</p>
+          <p class="ce-hintline" data-for="tokens">Muda só a imagem e a altura dos tokens selecionados. Os atores continuam como estão.</p>
         </div>
       </div>`;
     const result = await this.modal({
-      title: `Usar a carta "${card.name || "Sem nome"}"`, icon: "fa-solid fa-user-plus", body, submit: "Aplicar", wide: true,
+      title: `Usar a carta "${card.name || "Sem nome"}"`, icon: "ce-ic ce-ic-user-plus", body, submit: "Aplicar", wide: true,
       onRender: form => {
         const sync = () => {
           const m = form.elements.mode.value;
@@ -1532,7 +1523,7 @@ export class CardEditorApp extends ApplicationV2 {
         };
         if ( m === "tokens" ) {
           const n = await applyToSelectedTokens(card.file, common.tokenMode, ratio);
-          ui.notifications.info(`${MODULE_TITLE}: carta aplicada a ${n} token(s).`);
+          ui.notifications.info(`${MODULE_TITLE}: carta aplicada a ${plural(n, "token", "tokens")}.`);
           return { done: true };
         }
         let actor;
@@ -1544,7 +1535,7 @@ export class CardEditorApp extends ApplicationV2 {
         else {
           actor = game.actors.get(f.actor.value);
           const placed = await applyToActor(actor, { ...common, sceneTokens: f.sceneTokens.checked });
-          ui.notifications.info(`${MODULE_TITLE}: carta aplicada a "${actor.name}"${placed ? ` e a ${placed} token(s) da cena` : ""}.`);
+          ui.notifications.info(`${MODULE_TITLE}: carta aplicada a "${actor.name}"${placed ? ` e a ${plural(placed, "token", "tokens")} da cena` : ""}.`);
         }
         const stored = findCard(card.id);
         if ( stored ) {
@@ -1561,7 +1552,7 @@ export class CardEditorApp extends ApplicationV2 {
     });
     if ( result?.actor ) {
       const open = await this.modal({
-        title: "Pronto", icon: "fa-solid fa-check",
+        title: "Pronto", icon: "ce-ic ce-ic-check",
         body: `<p>A carta agora é a imagem de <b>${escapeHTML(result.actor.name)}</b>.</p>`,
         submit: "Abrir a ficha", cancel: "Fechar", onSubmit: () => true
       });
@@ -1573,7 +1564,7 @@ export class CardEditorApp extends ApplicationV2 {
     const def = this.def();
     if ( def?.kind !== "vetor" || !this.card.style ) return;
     const r = await this.modal({
-      title: "Salvar como modelo", icon: "fa-solid fa-star",
+      title: "Salvar como modelo", icon: "ce-ic ce-ic-star",
       body: `<label class="ce-row"><span>Nome do modelo</span><input type="text" name="name" value="${escapeHTML(def.builtin ? `${def.name} (meu)` : def.name)}" maxlength="80" autofocus></label>
         <label class="ce-row"><span>Categoria</span><select name="category">${options(Object.fromEntries(Object.entries(CATEGORIES).map(([k, v]) => [k, v.label])), this.card.category)}</select></label>`,
       submit: "Salvar",
@@ -1587,21 +1578,20 @@ export class CardEditorApp extends ApplicationV2 {
     ui.notifications.info(`${MODULE_TITLE}: modelo "${tpl.name}" salvo na galeria.`);
   }
 
-  /** Import a flat-colour template: pick the PNG, check the key colour, name it. */
   async openImportDialog() {
     const state = { src: "", key: "#ff00ff", tol: 60, img: null, data: null };
     const catOptions = Object.fromEntries(Object.entries(CATEGORIES).map(([k, v]) => [k, v.label]));
     const body = `
-      <p class="ce-hintline">Faça a carta num editor de imagem e pinte a área da imagem de uma cor chapada e viva (como o rosa ou o azul dos seus modelos). Salve em PNG.</p>
+      <p class="ce-hintline">Faça a carta num editor de imagem e pinte a área da imagem de uma cor chapada e viva, como o rosa ou o azul dos seus modelos. Salve em PNG.</p>
       <div class="ce-import">
         <div class="ce-import-preview"><canvas></canvas><span class="ce-import-empty">Escolha a imagem do modelo</span></div>
         <div class="ce-import-form">
           <div class="ce-btnrow">
-            <button type="button" data-m="pick"><i class="fa-solid fa-folder-open"></i> Escolher no servidor</button>
-            <button type="button" data-m="upload"><i class="fa-solid fa-upload"></i> Enviar do computador</button>
+            <button type="button" data-m="pick"><i class="ce-ic ce-ic-folder-open"></i> Escolher no servidor</button>
+            <button type="button" data-m="upload"><i class="ce-ic ce-ic-upload"></i> Enviar do computador</button>
             <input type="file" accept="image/png,image/webp" hidden>
           </div>
-          <div class="ce-path" data-src>—</div>
+          <div class="ce-path" data-src>Nenhuma imagem escolhida</div>
           <label class="ce-row"><span>Cor-chave</span><span class="ce-color"><input type="color" name="key" value="${state.key}"><small>clique na prévia para pegar a cor</small></span></label>
           <label class="ce-row"><span>Tolerância</span><span class="ce-range"><input type="range" name="tol" min="10" max="160" step="1" value="${state.tol}"><output>${state.tol}</output></span></label>
           <p class="ce-hintline" data-cov></p>
@@ -1610,7 +1600,7 @@ export class CardEditorApp extends ApplicationV2 {
         </div>
       </div>`;
     const tpl = await this.modal({
-      title: "Importar modelo", icon: "fa-solid fa-file-import", body, submit: "Salvar modelo", wide: true,
+      title: "Importar modelo", icon: "ce-ic ce-ic-file-input", body, submit: "Salvar modelo", wide: true,
       onRender: form => {
         const canvas = form.querySelector(".ce-import-preview canvas");
         const empty = form.querySelector(".ce-import-empty");
@@ -1654,20 +1644,25 @@ export class CardEditorApp extends ApplicationV2 {
             : `<b class="ce-warn">Não achei essa cor no modelo.</b> Clique na área colorida da prévia.`;
           empty.hidden = true;
         };
+        let frame = 0;
+        const later = () => {
+          frame ||= requestAnimationFrame(() => {
+            frame = 0;
+            if ( form.isConnected ) preview();
+          });
+        };
         const load = async src => {
           state.src = src;
           srcLabel.textContent = src;
           const img = await loadImage(src);
+          if ( state.src !== src ) return;
           const c = makeCanvas(img.naturalWidth, img.naturalHeight);
           const ctx = c.getContext("2d", { willReadFrequently: true });
           ctx.drawImage(img, 0, 0);
           state.data = ctx.getImageData(0, 0, c.width, c.height);
           state.key = detectKey(state.data) ?? state.key;
           form.elements.key.value = state.key;
-          if ( !form.elements.name.value ) {
-            const base = decodeURIComponent(src.split("/").pop() ?? "").replace(/\.[^.]+$/, "").replace(/[-_]+/g, " ").replace(/\s+\w{6,9}$/, "").trim();
-            form.elements.name.value = base ? base.charAt(0).toUpperCase() + base.slice(1) : "";
-          }
+          if ( !form.elements.name.value ) form.elements.name.value = nameFromPath(src);
           preview();
         };
         form.addEventListener("click", guard(async ev => {
@@ -1680,7 +1675,7 @@ export class CardEditorApp extends ApplicationV2 {
           const f = fileInput.files?.[0];
           fileInput.value = "";
           if ( !f ) return;
-          const path = await uploadBlob(f, `${rootFolder()}/modelos`, `${slug(f.name.replace(/\.[^.]+$/, ""), "modelo")}-${Date.now().toString(36)}.${(f.type.split("/")[1] || "png").replace("jpeg", "jpg")}`);
+          const path = await uploadBlob(f, `${rootFolder()}/modelos`, stamped(slug(f.name.replace(/\.[^.]+$/, ""), "modelo"), (f.type.split("/")[1] || "png").replace("jpeg", "jpg")));
           await load(path);
         }, "enviar modelo"));
         canvas.addEventListener("click", ev => {
@@ -1694,12 +1689,12 @@ export class CardEditorApp extends ApplicationV2 {
         });
         form.elements.key.addEventListener("input", () => {
           state.key = form.elements.key.value;
-          preview();
+          later();
         });
         form.elements.tol.addEventListener("input", () => {
           state.tol = Number(form.elements.tol.value);
           tolOut.textContent = state.tol;
-          preview();
+          later();
         });
       },
       onSubmit: async form => {

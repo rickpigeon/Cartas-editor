@@ -1,24 +1,14 @@
-/**
- * Cartas-editor: every template the editor offers.
- *   raster  a PNG whose flat key colour marks the picture area (the GM's own templates and imports)
- *   vetor   a style drawn by svg-frames.mjs (presets and styles the GM saved as templates)
- *
- * prepare() turns a template into canvases at a given scale: { w, h, scale, frame, mask, box }.
- * w/h/box are in template units (raster = image pixels, vetor = card units); the canvases are w*scale.
- */
 import { PATH, hash } from "./constants.mjs";
 import { extractKey } from "./chroma.mjs";
 import { PRESETS, buildFrameSVG, buildMaskSVG, normalizeStyle, windowOf } from "./svg-frames.mjs";
 import { getCustomTemplates } from "./store.mjs";
 
-/** The three templates made by the GM (flat pink / blue picture areas). */
 export const GM_TEMPLATES = [
   { id: "r-jogadores", kind: "raster", builtin: true, name: "Jogadores", category: "jogador", src: `${PATH}/assets/templates/modelo-jogadores.png`, key: "#1430e8", tol: 60 },
   { id: "r-npc", kind: "raster", builtin: true, name: "NPC", category: "npc", src: `${PATH}/assets/templates/card-npc.png`, key: "#f61aff", tol: 60 },
   { id: "r-inimigo", kind: "raster", builtin: true, name: "Inimigo", category: "criatura", src: `${PATH}/assets/templates/card-inimigo.png`, key: "#f61aff", tol: 60 }
 ];
 
-/** In the gallery order: the GM's templates, the imported ones, then the module's styles. */
 export function allTemplates() {
   return [...GM_TEMPLATES, ...getCustomTemplates(), ...PRESETS];
 }
@@ -27,13 +17,14 @@ export function findTemplate(id) {
   return allTemplates().find(t => t.id === id) ?? null;
 }
 
-/* ---------------------------------------------------------------------------------------------- */
-/* Images                                                                                           */
-/* ---------------------------------------------------------------------------------------------- */
+export function ensureTemplate(card) {
+  if ( findTemplate(card.template) ) return false;
+  card.template = card.style ? PRESETS[0].id : GM_TEMPLATES[0].id;
+  return true;
+}
 
 const images = new Map();
 
-/** Load an image once (same src = same promise). External http(s) images ask for CORS. */
 export function loadImage(src) {
   if ( !src ) return Promise.reject(new Error("sem imagem"));
   if ( images.has(src) ) return images.get(src);
@@ -50,11 +41,7 @@ export function loadImage(src) {
   return p;
 }
 
-export function forgetImage(src) {
-  images.delete(src);
-}
 
-/** Rasterise an SVG string (not cached: styles change all the time while editing). */
 export function svgImage(svg) {
   return new Promise((resolve, reject) => {
     const img = new Image();
@@ -80,16 +67,11 @@ function scaled(source, w, h) {
   return c;
 }
 
-/* ---------------------------------------------------------------------------------------------- */
-/* Preparing a template                                                                             */
-/* ---------------------------------------------------------------------------------------------- */
+const keyed = new Map();
+const prepared = new Map();
+const pixels = new Map();
+const MAX_PIXELS = 24e6;
 
-const keyed = new Map(); /* raster: src|key|tol -> { w, h, frame, mask, box, coverage } at scale 1 */
-const prepared = new Map(); /* full key -> Promise<prep>, least recently used first */
-const pixels = new Map(); /* full key -> canvas pixels held by that prep */
-const MAX_PIXELS = 24e6; /* ~100 MB of canvases: big frames are evicted first, small thumbnails stay */
-
-/** Split a raster template (cached by src, key and tolerance). */
 export async function keyTemplate(src, key, tol = 60) {
   const id = `${src}|${key}|${tol}`;
   if ( keyed.has(id) ) return keyed.get(id);
@@ -112,16 +94,11 @@ export async function keyTemplate(src, key, tol = 60) {
   return job;
 }
 
-/** Style actually used for a template + card (vector templates can be customised per card). */
 export function styleFor(def, cardStyle) {
   if ( def?.kind !== "vetor" ) return null;
   return normalizeStyle(cardStyle ?? def.style);
 }
 
-/**
- * Canvases of a template at `scale` output pixels per template unit.
- * @returns {Promise<{w:number,h:number,scale:number,frame:HTMLCanvasElement,mask:HTMLCanvasElement,box:object,kind:string}>}
- */
 export function prepare(def, cardStyle, scale = 1) {
   if ( !def ) return Promise.reject(new Error("modelo não encontrado"));
   const sc = Math.max(0.1, Math.round(scale * 100) / 100);
@@ -130,7 +107,7 @@ export function prepare(def, cardStyle, scale = 1) {
   if ( prepared.has(id) ) {
     const p = prepared.get(id);
     prepared.delete(id);
-    prepared.set(id, p); /* most recently used last */
+    prepared.set(id, p);
     return p;
   }
   const job = (async () => {
@@ -155,7 +132,6 @@ export function prepare(def, cardStyle, scale = 1) {
   return job;
 }
 
-/** Drop the least recently used preps until the canvases fit in MAX_PIXELS (never the newest one). */
 function trimCache(keep) {
   let total = 0;
   for ( const v of pixels.values() ) total += v;
@@ -168,7 +144,6 @@ function trimCache(keep) {
   }
 }
 
-/** Inner shadow of a prepared template (dark at the window edge, cached on the prep). */
 export function innerShadow(prep) {
   if ( prep.shadow ) return prep.shadow;
   const { width, height } = prep.mask;

@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.0 (2026-12-28)
+
+- **Salvar não perde mais o que foi mexido durante o envio:** a carta é salva como estava no clique, e as mudanças seguintes continuam abertas.
+- **Desfazer depois de salvar** não faz mais a carta esquecer o arquivo já salvo.
+- **Criaturas grandes continuam grandes:** o token mantém a largura que tinha, e a opção "Em pé" também vale para tokens que já estão na cena.
+- Imagem colada ou embutida num ator é enviada para a pasta do mundo. Antes o endereço era cortado e a imagem sumia.
+- Carta feita com um modelo que foi apagado abre com uma moldura do módulo no lugar, sem erro.
+- Nomes de arquivo com caracteres especiais não travam mais o editor.
+- Fechar a janela durante um envio não perde mais o salvamento nem a imagem.
+- A ligação entre a carta e o ator fica salva.
+- **Interface refeita:** ícones de linha próprios, modelos e cartas acessíveis pelo teclado e foco mantido depois de cada mudança.
+
 ## 1.0.0
 
 - Primeira versão (Foundry v13, só o mestre).

@@ -1,18 +1,10 @@
-/**
- * Cartas-editor: using a saved card as the picture of an actor (portrait and/or token) or of tokens.
- * Only core fields are written (img, prototypeToken, ownership, folder, flags), so it works in any system.
- */
 import { CATEGORIES, MODULE_ID, MODULE_TITLE } from "./constants.mjs";
 
 export const PORTRAIT_MODES = { carta: "A carta", original: "A imagem original", manter: "Não mudar" };
 export const TOKEN_MODES = {
-  inteira: "1 × 1, carta inteira (ajustada no quadrado)",
-  empe: "Em pé: 1 de largura, altura da carta"
+  inteira: "Quadrado, com a carta inteira dentro",
+  empe: "Em pé, com a altura da carta"
 };
-
-/* ---------------------------------------------------------------------------------------------- */
-/* Actor types of the running system                                                                */
-/* ---------------------------------------------------------------------------------------------- */
 
 export function actorTypes() {
   const all = Array.isArray(game.documentTypes?.Actor) ? game.documentTypes.Actor : Object.keys(game.model?.Actor ?? {});
@@ -31,7 +23,6 @@ const GUESS = {
   criatura: ["creature", "criatura", "monster", "monstro", "ameaca", "threat", "enemy", "inimigo", "npc"]
 };
 
-/** The actor type that best matches a category ("character" for players, "npc" for the others...). */
 export function guessType(category) {
   const types = actorTypes().map(t => t.type);
   if ( !types.length ) return "";
@@ -55,20 +46,14 @@ export function guessCategory(actor) {
   return "npc";
 }
 
-/** Players (non-GM users) for the "owner" choice. */
 export function playerUsers() {
   return (game.users?.contents ?? Array.from(game.users ?? [])).filter(u => !u.isGM).map(u => ({ id: u.id, name: u.name }));
 }
 
-/** Actors for the "update an actor" choice, sorted by name. */
 export function actorChoices() {
   const list = (game.actors?.contents ?? Array.from(game.actors ?? [])).map(a => ({ id: a.id, uuid: a.uuid, name: a.name, type: a.type, img: a.img }));
   return list.sort((a, b) => a.name.localeCompare(b.name, "pt-BR"));
 }
-
-/* ---------------------------------------------------------------------------------------------- */
-/* Folders                                                                                          */
-/* ---------------------------------------------------------------------------------------------- */
 
 function folderClass() {
   const cls = foundry.documents?.Folder ?? globalThis.Folder;
@@ -79,7 +64,6 @@ function parentId(folder) {
   return folder?._source?.folder ?? folder?.folder?.id ?? null;
 }
 
-/** Actor folder "Cartas-editor / Jogadores" (created when missing); returns its id. */
 export async function categoryFolder(category) {
   const Folder = folderClass();
   const folders = game.folders?.contents ?? Array.from(game.folders ?? []);
@@ -92,18 +76,15 @@ export async function categoryFolder(category) {
   return sub.id;
 }
 
-/* ---------------------------------------------------------------------------------------------- */
-/* Writing                                                                                          */
-/* ---------------------------------------------------------------------------------------------- */
+export function tokenSize(ratio, mode, width = 1) {
+  if ( Math.abs(ratio - 1) < 0.06 ) return { width, height: width, fit: "fill" };
+  if ( mode === "empe" ) return { width, height: Math.max(0.5, Math.round(ratio * width * 10) / 10), fit: "contain" };
+  return { width, height: width, fit: "contain" };
+}
 
-/**
- * Token size for a card of height/width `ratio`.
- * inteira: 1x1 with fit "contain" (whole card inside the square); empe: 1 x ratio.
- */
-export function tokenSize(ratio, mode) {
-  if ( Math.abs(ratio - 1) < 0.06 ) return { width: 1, height: 1, fit: "fill" };
-  if ( mode === "empe" ) return { width: 1, height: Math.max(0.5, Math.round(ratio * 10) / 10), fit: "contain" };
-  return { width: 1, height: 1, fit: "contain" };
+function tokenUpdate(doc, path, ratio, mode) {
+  const size = tokenSize(ratio, mode, Number(doc?.width) || 1);
+  return { texture: { src: path, fit: size.fit }, width: size.width, height: size.height };
 }
 
 function actorClass() {
@@ -144,17 +125,16 @@ export async function createActorFromCard(opts) {
 export async function applyToActor(actor, opts) {
   const { path, original, portrait = "carta", useToken = true, tokenMode = "inteira", ratio = 1, sceneTokens = true, cardId } = opts;
   if ( !actor ) throw new Error("ator não encontrado");
-  const size = tokenSize(ratio, tokenMode);
   const update = { [`flags.${MODULE_ID}.card`]: cardId ?? null };
   if ( portrait === "carta" ) update.img = path;
   else if ( portrait === "original" && original ) update.img = original;
-  if ( useToken ) update.prototypeToken = { texture: { src: path, fit: size.fit }, width: size.width, height: size.height };
+  if ( useToken ) update.prototypeToken = tokenUpdate(actor.prototypeToken, path, ratio, tokenMode);
   await actor.update(update);
   let placed = 0;
   if ( useToken && sceneTokens && canvas?.scene ) {
     const docs = canvas.scene.tokens.filter(t => t.actorId === actor.id);
     if ( docs.length ) {
-      await canvas.scene.updateEmbeddedDocuments("Token", docs.map(t => ({ _id: t.id, texture: { src: path, fit: size.fit } })));
+      await canvas.scene.updateEmbeddedDocuments("Token", docs.map(t => ({ _id: t.id, ...tokenUpdate(t, path, ratio, tokenMode) })));
       placed = docs.length;
     }
   }
@@ -165,12 +145,13 @@ export function selectedTokens() {
   return Array.from(canvas?.tokens?.controlled ?? []);
 }
 
-/** Put the card on the selected tokens of the current scene (only the token image changes). */
 export async function applyToSelectedTokens(path, tokenMode = "inteira", ratio = 1) {
   const tokens = selectedTokens();
   if ( !tokens.length ) return 0;
-  const size = tokenSize(ratio, tokenMode);
   const scene = tokens[0].document?.parent ?? canvas.scene;
-  await scene.updateEmbeddedDocuments("Token", tokens.map(t => ({ _id: t.document?.id ?? t.id, texture: { src: path, fit: size.fit } })));
+  await scene.updateEmbeddedDocuments("Token", tokens.map(t => {
+    const doc = t.document ?? t;
+    return { _id: doc.id, ...tokenUpdate(doc, path, ratio, tokenMode) };
+  }));
   return tokens.length;
 }

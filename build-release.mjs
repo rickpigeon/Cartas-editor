@@ -1,14 +1,3 @@
-/**
- * Builds the release files of the module (local only; uploads nothing):
- *   ../cartas-editor-release-v<version>/module.zip   (module files at the root of the zip)
- *   ../cartas-editor-release-v<version>/module.json
- *
- * node build-release.mjs                       -> manifest without any URL
- * node build-release.mjs --repo dono/repo      -> adds url, manifest, download (this version), bugs, readme, changelog
- *
- * The zip is written here (entry paths always use "/"), because the zip tools of Windows PowerShell
- * write "\" in the paths and Foundry does not install those.
- */
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
@@ -39,7 +28,6 @@ if ( repo ) {
 }
 const manifestText = `${JSON.stringify(manifest, null, 2)}\n`;
 
-/* ---------- files ---------- */
 function walk(rel) {
   const abs = path.join(ROOT, rel);
   const stat = fs.statSync(abs);
@@ -51,7 +39,6 @@ const files = INCLUDE.flatMap(walk).map(rel => ({
   data: rel === "module.json" ? Buffer.from(manifestText, "utf8") : fs.readFileSync(path.join(ROOT, rel))
 }));
 
-/* ---------- zip ---------- */
 const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
   let c = n;
   for ( let k = 0; k < 8; k++ ) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1;
@@ -81,7 +68,7 @@ for ( const f of files ) {
   const local = Buffer.alloc(30);
   local.writeUInt32LE(0x04034b50, 0);
   local.writeUInt16LE(20, 4);
-  local.writeUInt16LE(0x0800, 6); /* UTF-8 names */
+  local.writeUInt16LE(0x0800, 6);
   local.writeUInt16LE(useDeflate ? 8 : 0, 8);
   local.writeUInt16LE(time, 10);
   local.writeUInt16LE(date, 12);

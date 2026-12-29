@@ -1,8 +1,3 @@
-/**
- * Cartas-editor: card frames drawn by the module (vector). A style = card size + window shape + metal +
- * ornaments + background. buildFrameSVG() draws everything except the picture; buildMaskSVG() draws the
- * window (where the picture shows). Both use the same coordinates, so they line up at any scale.
- */
 import { color, mix, rng, shade } from "./constants.mjs";
 
 export const CARD_TYPES = {
@@ -86,10 +81,6 @@ export const DEFAULT_STYLE = {
   edge: true
 };
 
-/* ---------------------------------------------------------------------------------------------- */
-/* Small helpers                                                                                    */
-/* ---------------------------------------------------------------------------------------------- */
-
 const f = n => +Number(n).toFixed(2);
 const pt = (x, y) => `${f(x)},${f(y)}`;
 const rgbF = hex => {
@@ -98,7 +89,6 @@ const rgbF = hex => {
 };
 const esc = v => String(v).replace(/[<>&"]/g, "");
 
-/** The colours of a style (metal + optional custom colours). */
 export function paletteOf(style) {
   let p = METALS[style.metal] ?? METALS.ouro;
   if ( style.metal === "custom" ) {
@@ -108,7 +98,6 @@ export function paletteOf(style) {
   return { ...p, accent: color(style.accent, p.accent), gem: color(style.gem, p.gem) };
 }
 
-/** Card size and the window (picture) box of a style. */
 export function geometry(style) {
   const type = CARD_TYPES[style.card] ?? CARD_TYPES.retrato;
   const W = type.w, H = type.h;
@@ -136,7 +125,6 @@ function circlePath(cx, cy, r) {
   return `M${pt(cx - r, cy)} A${f(r)},${f(r)} 0 1 1 ${pt(cx + r, cy)} A${f(r)},${f(r)} 0 1 1 ${pt(cx - r, cy)} Z`;
 }
 
-/** SVG path of a window shape inside box b. */
 export function shapePath(shape, b) {
   const { x, y, w, h } = b;
   const cx = x + w / 2, cy = y + h / 2;
@@ -195,10 +183,6 @@ function cardPath(style, W, H, inset = 0) {
   return roundRect(inset, inset, W - 2 * inset, H - 2 * inset, Math.max(2, r - inset * 0.6));
 }
 
-/* ---------------------------------------------------------------------------------------------- */
-/* Sampling a path (points + outward normals) with an off-screen SVG element                       */
-/* ---------------------------------------------------------------------------------------------- */
-
 let probe = null;
 function probePath() {
   if ( probe?.isConnected ) return probe;
@@ -214,7 +198,6 @@ function probePath() {
   return probe;
 }
 
-/** Points every `step` units along a closed path, each with the outward unit normal (away from c). */
 function samplePath(d, step, c) {
   const p = probePath();
   p.setAttribute("d", d);
@@ -239,7 +222,6 @@ function samplePath(d, step, c) {
   return { points: out, length: len };
 }
 
-/** The point of a sampled path nearest to (x, y). */
 function nearest(samples, x, y) {
   let best = samples[0], bd = Infinity;
   for ( const q of samples ) {
@@ -252,11 +234,6 @@ function nearest(samples, x, y) {
   return best;
 }
 
-/* ---------------------------------------------------------------------------------------------- */
-/* Ornament pieces (local coordinates; placed with transforms)                                      */
-/* ---------------------------------------------------------------------------------------------- */
-
-/** A tapered spiral (C-scroll) whose eye is at 0,0. Returns { body, eye: {x, y, r}, rib }. */
 function scrollShape(R, turns, w0, tail) {
   const T = turns * Math.PI * 2;
   const k = Math.log(1 / 0.2) / T;
@@ -278,7 +255,6 @@ function scrollShape(R, turns, w0, tail) {
     if ( i < N * 0.75 ) rib.push([x + nx * w * 0.18, y + ny * w * 0.18]);
     if ( i === N ) end = { x, y, r: w * 0.85 + 1.2 };
   }
-  /* The stem leaves the outer end of the spiral backwards along its tangent and tapers to a point. */
   const t0x = -k, t0y = 1, tl0 = Math.hypot(t0x, t0y);
   const tip = [R - (t0x / tl0) * tail, -(t0y / tl0) * tail];
   const pts = [tip, ...left, ...right.reverse()];
@@ -322,10 +298,6 @@ function runePath(index, size) {
   const g = RUNES[index % RUNES.length];
   return g.map(line => `M${line.map(([x, y]) => pt((x - 0.35) * size, (y - 0.5) * size)).join(" L")}`).join(" ");
 }
-
-/* ---------------------------------------------------------------------------------------------- */
-/* Ornament sets                                                                                    */
-/* ---------------------------------------------------------------------------------------------- */
 
 class Ink {
   constructor(P, s) {
@@ -377,7 +349,6 @@ class Ink {
 
 const deg = (x, y) => Math.atan2(y, x) * 180 / Math.PI;
 
-/** Anchors on the window border: the four "corners" (nearest point to the box corners), top, bottom, sides. */
 function anchorsOf(samples, b) {
   const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
   const top = samples.filter(q => q.y < cy).reduce((a, q) => (Math.abs(q.x - cx) < Math.abs(a.x - cx) ? q : a));
@@ -388,27 +359,21 @@ function anchorsOf(samples, b) {
   return { top, bottom, left, tl, bl, cx, cy };
 }
 
-/**
- * Everything drawn in the top-left quarter (and the left side / top centre) is mirrored by <use>:
- * the window is centred in the card, so x -> W - x and y -> H - y give the other corners.
- */
 function ornamentSet(kind, ctx) {
   const { P, s, B, W, H, samples, b, seed } = ctx;
   const A = anchorsOf(samples, b);
   const ink = new Ink(P, s);
-  const corner = new Ink(P, s); /* top-left corner, mirrored x3 */
-  const crest = new Ink(P, s); /* top crest (left half drawn whole), mirrored to the bottom */
-  const side = new Ink(P, s); /* left side, mirrored to the right */
-  const free = new Ink(P, s); /* drawn once, not mirrored */
-  const out = B / 2 + 1.5 * s; /* just outside the band */
+  const corner = new Ink(P, s);
+  const crest = new Ink(P, s);
+  const side = new Ink(P, s);
+  const free = new Ink(P, s);
+  const out = B / 2 + 1.5 * s;
   const tl = A.tl;
   const dTL = { x: -Math.SQRT1_2, y: -Math.SQRT1_2 };
   const along = (q, d) => ({ x: q.x + q.nx * d, y: q.y + q.ny * d });
 
   switch ( kind ) {
     case "volutas": {
-      /* Corner: two big C-scrolls whose stems lie on the band (one along the top, one down the side),
-         a fan of acanthus leaves towards the card corner and a small counter-scroll at each stem end. */
       const o = along(tl, out * 0.15);
       const R = 21 * s, w0 = 14 * s, tail = 44 * s;
       corner.leaf(o.x - 6 * s, o.y - 6 * s, 64 * s, 14 * s, -7 * s, 225);
@@ -421,7 +386,6 @@ function ornamentSet(kind, ctx) {
       corner.leaf(o.x + 30 * s, o.y - 4 * s, 30 * s, 8 * s, -4 * s, -28);
       corner.leaf(o.x - 4 * s, o.y + 30 * s, 30 * s, 8 * s, 4 * s, 118);
       corner.gem(o.x + 1 * s, o.y + 1 * s, 6.5 * s, 6.5 * s);
-      /* Top crest: a fan of five leaves, two scrolls back to back and a gem. Mirrored to the bottom. */
       const t = along(A.top, out * 0.1);
       crest.leaf(t.x, t.y - 4 * s, 58 * s, 13 * s, 0, -90);
       crest.leaf(t.x - 4 * s, t.y - 2 * s, 46 * s, 11 * s, -6 * s, -122);
@@ -431,7 +395,6 @@ function ornamentSet(kind, ctx) {
       crest.scroll(t.x - 30 * s, t.y - 14 * s, 14 * s, 1.2, 10 * s, 24 * s, 90, 1);
       crest.scroll(t.x + 30 * s, t.y - 14 * s, 14 * s, 1.2, 10 * s, 24 * s, -90, -1);
       crest.gem(t.x, t.y - 8 * s, 10 * s, 12 * s);
-      /* Sides: a small fan of leaves with a stud. */
       const l = along(A.left, out * 0.1);
       side.leaf(l.x, l.y, 36 * s, 10 * s, 0, 180);
       side.leaf(l.x, l.y - 4 * s, 30 * s, 8 * s, -5 * s, 148);
@@ -510,11 +473,9 @@ function ornamentSet(kind, ctx) {
       break;
     }
     case "louros": {
-      /* Laurel branches climbing both sides from the bottom centre (left branch drawn, right mirrored). */
       const pts = samplePath(ctx.windowD, 3 * s, { x: A.cx, y: A.cy }).points;
       const n = pts.length;
       const bIdx = pts.indexOf(nearest(pts, A.cx, A.bottom.y + 1));
-      /* walk from the bottom centre towards the left, up to 30% of the window height */
       const dir = pts[(bIdx + 4) % n].x < pts[bIdx].x ? 1 : -1;
       const walk = [];
       for ( let k = 2; k < n; k++ ) {
@@ -542,7 +503,6 @@ function ornamentSet(kind, ctx) {
         const tp = along(last, out + 3 * s);
         side.leaf(tp.x, tp.y, 20 * s, 6 * s, 0, deg(last.x - prev.x, last.y - prev.y), "url(#ceLeaf)");
       }
-      /* bow at the bottom centre (not mirrored vertically: drawn once) */
       const bt = along(A.bottom, out * 0.3);
       free.add(`<g transform="translate(${pt(bt.x, bt.y)})">`
         + `<path d="M0,0 C${pt(-30 * s, -22 * s)} ${pt(-44 * s, 6 * s)} ${pt(-18 * s, 10 * s)} Z" fill="url(#ceRibbon)" ${free.stroke()}/>`
@@ -566,7 +526,7 @@ function ornamentSet(kind, ctx) {
         const c = along(q, out + (3 + r() * Math.max(6, room - out)) );
         if ( c.x < 14 * s || c.y < 14 * s || c.x > W - 14 * s || c.y > H - 14 * s ) continue;
         if ( used.some(u => Math.hypot(u.x - c.x, u.y - c.y) < 22 * s) ) continue;
-        if ( Math.abs(c.x - A.cx) < 40 * s && (c.y < A.top.y || c.y > A.bottom.y) ) continue; /* crest area */
+        if ( Math.abs(c.x - A.cx) < 40 * s && (c.y < A.top.y || c.y > A.bottom.y) ) continue;
         used.push(c);
         const big = r() < 0.55;
         if ( big ) free.star(c.x, c.y, (8 + r() * 9) * s, r() < 0.3 ? "url(#ceGem)" : "url(#ceMetal)", 0.14 + r() * 0.08);
@@ -575,7 +535,6 @@ function ornamentSet(kind, ctx) {
       const t = along(A.top, out * 0.2);
       const R = 24 * s;
       const my = t.y - 14 * s;
-      /* crescent: a half circle bulging left, closed by a flatter arc (radius 1.25R) that bulges less */
       const mx = t.x + R * 0.3;
       crest.add(`<path d="M${pt(mx, my - R)} A${f(R)},${f(R)} 0 0 0 ${pt(mx, my + R)} `
         + `A${f(R * 1.25)},${f(R * 1.25)} 0 0 1 ${pt(mx, my - R)} Z" fill="url(#ceMetal)" ${crest.stroke()}/>`);
@@ -608,15 +567,13 @@ function ornamentSet(kind, ctx) {
       break;
   }
 
-  /* The window is centred horizontally, so x -> W - x mirrors left to right. Top and bottom may differ
-     (arch, gothic arch, shield), so the bottom copies are flipped around their own anchors. */
   const mirrorX = `matrix(-1 0 0 1 ${f(W)} 0)`;
   const cornerDx = A.bl.x - A.tl.x;
   const cornerFy = A.tl.y + A.bl.y;
   const crestFy = A.top.y + A.bottom.y;
   const cornerBL = `matrix(1 0 0 -1 ${f(cornerDx)} ${f(cornerFy)})`;
   const cornerBR = `matrix(-1 0 0 -1 ${f(W - cornerDx)} ${f(cornerFy)})`;
-  const cornerOnly = kind === "cantoneiras"; /* brackets sit on the card corners, not on the window */
+  const cornerOnly = kind === "cantoneiras";
   let svg = "";
   if ( corner.out.length ) {
     svg += `<g id="ceCorner">${corner.out.join("")}</g>`;
@@ -630,10 +587,6 @@ function ornamentSet(kind, ctx) {
   svg += free.out.join("") + ink.out.join("");
   return svg;
 }
-
-/* ---------------------------------------------------------------------------------------------- */
-/* Backgrounds                                                                                      */
-/* ---------------------------------------------------------------------------------------------- */
 
 function noiseToColor(id, hex, freq, octaves, seed, ka, kb, type = "fractalNoise", channel = 0) {
   const [r, g, b] = rgbF(hex);
@@ -769,11 +722,6 @@ function background(style, W, H, s) {
   return { defs, body };
 }
 
-/* ---------------------------------------------------------------------------------------------- */
-/* Whole frame                                                                                      */
-/* ---------------------------------------------------------------------------------------------- */
-
-/** Scale a path around (cx, cy) so that its box grows by `d` on every side (approximate offset). */
 function grow(b, d) {
   const sx = (b.w + 2 * d) / b.w, sy = (b.h + 2 * d) / b.h;
   const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
@@ -792,17 +740,11 @@ function band(d, P, B, transform = "") {
     + "</g>";
 }
 
-/** The window path and box of a style (card units). */
 export function windowOf(style) {
   const g = geometry(style);
   return { ...g, d: shapePath(g.shape, g.box) };
 }
 
-/**
- * SVG of the frame (everything but the picture).
- * @param {object} style
- * @param {number} scale output pixels per card unit
- */
 export function buildFrameSVG(style, scale = 1) {
   const { W, H, s, box, shape, d } = windowOf(style);
   const P = paletteOf(style);
@@ -846,14 +788,12 @@ export function buildFrameSVG(style, scale = 1) {
   return svg;
 }
 
-/** SVG of the window alone (white), the area where the picture shows. */
 export function buildMaskSVG(style, scale = 1) {
   const { W, H, d } = windowOf(style);
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${Math.round(W * scale)}" height="${Math.round(H * scale)}" viewBox="0 0 ${W} ${H}">`
     + `<path d="${d}" fill="#ffffff"/></svg>`;
 }
 
-/** Coerce anything into a valid style. */
 export function normalizeStyle(raw = {}) {
   const st = { ...DEFAULT_STYLE };
   const o = raw && typeof raw === "object" ? raw : {};
@@ -876,7 +816,6 @@ export function normalizeStyle(raw = {}) {
   return st;
 }
 
-/** Ready-made styles shown in the gallery ("Modelos do módulo"). */
 export const PRESETS = [
   { id: "v-reliquia", name: "Relíquia dourada", category: "jogador", style: { shape: "arco", metal: "ouro", ornament: "volutas", background: "pergaminho", bg1: "#f3e2b9", bg2: "#b98a4e" } },
   { id: "v-heroi", name: "Herói radiante", category: "jogador", style: { shape: "oval", metal: "ouro", ornament: "estrelas", background: "raios", bg1: "#fff1c4", bg2: "#ffd36b", vignette: false } },
